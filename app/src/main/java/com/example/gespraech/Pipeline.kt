@@ -238,7 +238,7 @@ class Pipeline(private val ctx: Context) {
             sqrt(sum / hop).toFloat()
         }
         val floor = rms.sortedArray()[(n * 0.1).toInt()]
-        val thr = max(floor * 3f, 0.004f)
+        val thr = max(floor * 3f, 0.0005f)
         val maxExt = 0.8f
         val total = samples.size / SAMPLE_RATE.toFloat()
         turns.forEachIndexed { k, t ->
@@ -269,9 +269,9 @@ class Pipeline(private val ctx: Context) {
         var peak = 0f
         for (i in a until b) { sum += samples[i] * samples[i]; peak = max(peak, abs(samples[i])) }
         val rms = sqrt(sum / (b - a)).toFloat()
-        if (rms < 0.003f) return null // Stille/Rauschen -> das Modell würde Text erfinden
+        if (rms < 0.0003f || peak < 0.002f) return null // praktisch digitale Stille
         // leise Aufnahmen anheben, aber nie übersteuern (Verzerrung verschlechtert die Erkennung)
-        val gain = min(0.08f / rms, 0.95f / max(peak, 1e-4f)).coerceIn(1f, 30f)
+        val gain = min(0.08f / rms, 0.95f / max(peak, 1e-4f)).coerceIn(1f, 100f)
         return Prepared(FloatArray(b - a) { samples[a + it] * gain }, a)
     }
 
