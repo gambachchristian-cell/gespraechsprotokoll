@@ -55,11 +55,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
-
-private val speakerColors = listOf(
-    Color(0xFF1E88E5), Color(0xFFE53935), Color(0xFF43A047), Color(0xFFF9A825),
-    Color(0xFF8E24AA), Color(0xFF00897B), Color(0xFFEF6C00), Color(0xFF6D4C41),
-)
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.sp
 
 private fun fmt(sec: Float): String {
     val s = sec.toInt()
@@ -86,6 +93,11 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     val ctx = LocalContext.current
     var engine by remember { mutableStateOf(Settings.engine(ctx)) }
     var toDelete by remember { mutableStateOf<Recording?>(null) }
+    val history = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(svc.level, svc.recordingId) {
+        if (svc.recordingId == null) history.clear()
+        else { history.add(svc.level); if (history.size > 48) history.removeAt(0) }
+    }
 
     toDelete?.let { r ->
         AlertDialog(
@@ -98,9 +110,18 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Gesprächsprotokoll") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Gesprächsprotokoll", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            )
+        },
         floatingActionButton = {
-            ExtendedFloatingActionButton(onClick = onToggleRecord) {
+            ExtendedFloatingActionButton(
+                onClick = onToggleRecord,
+                containerColor = if (recording) Color(0xFFDC2626) else MaterialTheme.colorScheme.primary,
+                contentColor = Color.White,
+            ) {
                 Text(if (recording) "■  Stopp  ${fmt(svc.elapsedSec.toFloat())}" else "●  Aufnehmen")
             }
         },
@@ -116,11 +137,18 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                 }
             }
             if (recording) item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(if (svc.paused) "Pausiert" else "Aufnahme läuft", fontWeight = FontWeight.Bold)
-                        LinearProgressIndicator(progress = { svc.level }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PulseDot(active = !svc.paused)
+                            Text(if (svc.paused) "Pausiert" else "Aufnahme läuft", fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.weight(1f))
+                            Text(fmt(svc.elapsedSec.toFloat()), fontSize = 28.sp, fontWeight = FontWeight.Light,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                        Waveform(history, MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth().height(56.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { RecordingService.pause(ctx) }) {
                                 Text(if (svc.paused) "▶ Weiter" else "❚❚ Pause")
                             }
@@ -146,17 +174,38 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            if (items.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("🎙", fontSize = 48.sp)
+                    Text("Noch keine Gespräche", fontWeight = FontWeight.Bold)
+                    Text("Tippe auf „Aufnehmen“. Sprecher und Text erscheinen nach dem Stopp.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             items(items, key = { it.id }) { r ->
                 Card(Modifier.fillMaxWidth().clickable { onOpen(r.id) }) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(r.title, fontWeight = FontWeight.Bold)
-                        Text("${fmt(r.durationSec)} · ${statusLabel(r.status)}", style = MaterialTheme.typography.bodySmall)
-                        r.segments.firstOrNull()?.let {
-                            Text(it.text, maxLines = 2, style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(top = 4.dp))
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(r.title, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+                            StatusPill(r.status)
                         }
-                        if (r.status != Status.RECORDING && r.status != Status.PROCESSING) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        val wc = r.segments.sumOf { it.text.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
+                        Text(fmt(r.durationSec) + if (wc > 0) " · $wc Wörter" else "",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        r.segments.firstOrNull()?.let {
+                            Text(it.text, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (r.segments.size > 1) {
+                            SpeakerTimeline(r.segments, r.durationSec, -1f, Modifier.fillMaxWidth().height(6.dp))
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            r.segments.map { it.speaker }.distinct().sorted().forEach { sp ->
+                                Avatar(avatarLabel(r, sp), speakerColors[sp % speakerColors.size], 24.dp)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (r.status != Status.RECORDING && r.status != Status.PROCESSING) {
                                 TextButton(onClick = { toDelete = r }) { Text("Löschen") }
                             }
                         }
@@ -197,26 +246,34 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
     val ctx = LocalContext.current
     var speakers by remember { mutableStateOf(Settings.speakers(ctx)) }
     var lang by remember { mutableStateOf(Settings.language(ctx)) }
+    var open by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Spracherkennung", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(Settings.PARAKEET to "Genau (Parakeet)", Settings.WHISPER to "Klein (Whisper)").forEach { (v, label) ->
-                    FilterChip(selected = engine == v, onClick = { onEngine(v) }, label = { Text(label) })
-                }
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+                Text("Einstellungen", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(if (open) "▴" else "▾")
             }
-            Text("Anzahl Sprecher", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(-1 to "Auto", 2 to "2", 3 to "3", 4 to "4", 5 to "5").forEach { (v, label) ->
-                    FilterChip(selected = speakers == v, onClick = { speakers = v; Settings.setSpeakers(ctx, v) },
-                        label = { Text(label) })
+            if (open) {
+                Text("Spracherkennung", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(Settings.PARAKEET to "Genau (Parakeet)", Settings.WHISPER to "Klein (Whisper)").forEach { (v, label) ->
+                        FilterChip(selected = engine == v, onClick = { onEngine(v) }, label = { Text(label) })
+                    }
                 }
-            }
-            Text(if (engine == Settings.PARAKEET) "Sprache (nur Whisper, Parakeet erkennt sie selbst)" else "Sprache", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("de" to "Deutsch", "en" to "English", "" to "Auto").forEach { (v, label) ->
-                    FilterChip(selected = lang == v, onClick = { lang = v; Settings.setLanguage(ctx, v) },
-                        label = { Text(label) })
+                Text("Anzahl Sprecher", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(-1 to "Auto", 2 to "2", 3 to "3", 4 to "4", 5 to "5").forEach { (v, label) ->
+                        FilterChip(selected = speakers == v, onClick = { speakers = v; Settings.setSpeakers(ctx, v) },
+                            label = { Text(label) })
+                    }
+                }
+                Text(if (engine == Settings.PARAKEET) "Sprache (nur Whisper, Parakeet erkennt sie selbst)" else "Sprache",
+                    style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("de" to "Deutsch", "en" to "English", "" to "Auto").forEach { (v, label) ->
+                        FilterChip(selected = lang == v, onClick = { lang = v; Settings.setLanguage(ctx, v) },
+                            label = { Text(label) })
+                    }
                 }
             }
         }
@@ -243,20 +300,21 @@ private val stopwords = setOf(
     "that", "this", "with", "have", "they", "there", "what", "about", "would", "could", "from",
 )
 
+private class Stats(val shares: List<Pair<Int, Float>>, val keywords: List<String>)
+
 /** Kein KI-Text, sondern Statistik: Sprechanteile + häufige Stichwörter. */
-private fun overview(rec: Recording): String? {
+private fun stats(rec: Recording): Stats? {
     if (rec.segments.isEmpty()) return null
     val total = rec.segments.sumOf { (it.end - it.start).toDouble() }.coerceAtLeast(1.0)
     val shares = rec.segments.groupBy { it.speaker }
-        .mapValues { (_, v) -> v.sumOf { (it.end - it.start).toDouble() } / total }
-        .entries.sortedByDescending { it.value }
-        .joinToString("\n") { "${rec.speakerName(it.key)}: ${(it.value * 100).toInt()} % Sprechzeit" }
+        .map { (k, v) -> k to (v.sumOf { (it.end - it.start).toDouble() } / total).toFloat() }
+        .sortedByDescending { it.second }
     val words = rec.segments.flatMap { it.text.split(Regex("[^\\p{L}]+")) }.filter { it.length >= 4 }
     fun top(list: List<String>) = list.filter { it.lowercase() !in stopwords }
         .groupingBy { it.lowercase() }.eachCount().filter { it.value >= 2 }
         .entries.sortedByDescending { it.value }.take(6).map { it.key.replaceFirstChar { c -> c.uppercase() } }
     val keys = top(words.filter { it.first().isUpperCase() }).ifEmpty { top(words.filter { it.length >= 6 }) }
-    return shares + if (keys.isNotEmpty()) "\nStichwörter: " + keys.joinToString(", ") else ""
+    return Stats(shares, keys)
 }
 
 private fun highlight(text: String, q: String): AnnotatedString {
@@ -341,7 +399,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     val shown = remember(rec.segments, q) {
         rec.segments.withIndex().filter { q.isEmpty() || it.value.text.contains(q, ignoreCase = true) }
     }
-    val summary = remember(rec.segments, rec.speakerNames) { overview(rec) }
+    val summary = remember(rec.segments) { stats(rec) }
     var confirmDelete by remember { mutableStateOf(false) }
     val speakerIds = rec.segments.map { it.speaker }.distinct().sorted()
     val words = rec.segments.sumOf { it.text.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
@@ -370,6 +428,10 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                             Text((if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×")
                         }
                     }
+                    if (rec.segments.isNotEmpty()) {
+                        SpeakerTimeline(rec.segments, rec.durationSec, posMs / 1000f,
+                            Modifier.fillMaxWidth().padding(top = 8.dp).height(10.dp))
+                    }
                     Slider(
                         value = posMs.toFloat().coerceIn(0f, totalMs.toFloat()),
                         onValueChange = { dragging = true; posMs = it.toInt() },
@@ -392,12 +454,34 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
             ) {
                 item {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        summary?.let {
+                        summary?.let { st ->
                             Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Überblick", fontWeight = FontWeight.Bold)
-                                    Text("${fmt(rec.durationSec)} · $words Wörter", style = MaterialTheme.typography.bodySmall)
-                                    Text(it, modifier = Modifier.padding(top = 4.dp))
+                                    Text("${fmt(rec.durationSec)} · $words Wörter · ${rec.segments.size} Abschnitte",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    st.shares.forEach { (sp, share) ->
+                                        val col = speakerColors[sp % speakerColors.size]
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Avatar(avatarLabel(rec, sp), col, 28.dp)
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(rec.speakerName(sp), style = MaterialTheme.typography.bodyMedium)
+                                                    Text("${(share * 100).toInt()} %", style = MaterialTheme.typography.bodySmall)
+                                                }
+                                                LinearProgressIndicator(
+                                                    progress = { share }, color = col, trackColor = col.copy(alpha = 0.15f),
+                                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (st.keywords.isNotEmpty()) {
+                                        Text("Stichwörter", style = MaterialTheme.typography.labelLarge)
+                                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            st.keywords.forEach { AssistChip(onClick = {}, label = { Text(it) }) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -458,21 +542,26 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                     }
                 }
                 items(shown, key = { it.index }) { (i, seg) ->
-                    Card(
-                        Modifier.fillMaxWidth().combinedClickable(
-                            onClick = { seek((seg.start * 1000).toInt()); runCatching { player.start() } },
-                            onLongClick = { editing = i },
-                        ),
-                        colors = if (i == cur) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                        else CardDefaults.cardColors(),
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(
-                                "${rec.speakerName(seg.speaker)} · ${fmt(seg.start)}",
-                                color = speakerColors[seg.speaker % speakerColors.size],
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelLarge,
+                    val col = speakerColors[seg.speaker % speakerColors.size]
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(col.copy(alpha = if (i == cur) 0.30f else 0.10f))
+                            .combinedClickable(
+                                onClick = { seek((seg.start * 1000).toInt()); runCatching { player.start() } },
+                                onLongClick = { editing = i },
                             )
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Avatar(avatarLabel(rec, seg.speaker), col, 34.dp)
+                        Column(Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(rec.speakerName(seg.speaker), color = col, fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge)
+                                Text(fmt(seg.start), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Text(highlight(seg.text, q), modifier = Modifier.padding(top = 2.dp))
                         }
                     }
