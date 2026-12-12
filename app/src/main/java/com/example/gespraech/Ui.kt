@@ -1,6 +1,7 @@
 package com.example.gespraech
 
 import android.content.Intent
+import android.net.Uri
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -93,6 +94,8 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     val ctx = LocalContext.current
     var engine by remember { mutableStateOf(Settings.engine(ctx)) }
     var toDelete by remember { mutableStateOf<Recording?>(null) }
+    var update by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { update = Updater.newerAvailable() }
     val history = remember { mutableStateListOf<Float>() }
     LaunchedEffect(svc.level, svc.recordingId) {
         if (svc.recordingId == null) history.clear()
@@ -130,6 +133,21 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
             Modifier.padding(pad).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (update) item {
+                Card(
+                    Modifier.fillMaxWidth().clickable {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.APK_URL)))
+                    },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Neue Version verfügbar", fontWeight = FontWeight.Bold)
+                        Text("Hier tippen: APK herunterladen, danach die Datei öffnen und installieren.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            item { StatusCard(models, engine) }
             item { ModelCard(models, engine) }
             item {
                 SettingsCard(engine) {
@@ -213,6 +231,27 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                 }
             }
             item { androidx.compose.foundation.layout.Spacer(Modifier.padding(40.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(models: ModelState, engine: String) {
+    val name = if (engine == Settings.PARAKEET) "Parakeet (genau)" else "Whisper (klein)"
+    val (mark, color, text) = when (models) {
+        ModelState.Ready -> Triple("✓", Color(0xFF22A06B), "Erkennung bereit: $name")
+        is ModelState.Downloading -> Triple("…", Color(0xFFF59E0B), "Modelle werden geladen ($name)")
+        else -> Triple("✗", MaterialTheme.colorScheme.error, "Nicht bereit: $name – Modelle fehlen")
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(mark, color = color, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Column(Modifier.weight(1f)) {
+                Text(text, style = MaterialTheme.typography.bodyMedium)
+                Text("Version ${BuildConfig.COMMIT.take(7)}", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -496,7 +535,8 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Text(statusLabel(rec.status))
+                        Text(statusLabel(rec.status) + if (rec.engine.isNotEmpty())
+                            " · erkannt mit " + (if (rec.engine == Settings.PARAKEET) "Parakeet" else "Whisper") else "")
                         if (rec.status == Status.PROCESSING) {
                             Text(svc.progress)
                             LinearProgressIndicator(Modifier.fillMaxWidth())

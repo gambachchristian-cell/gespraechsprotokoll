@@ -204,7 +204,7 @@ class RecordingService : Service() {
                 state.update { it.copy(progress = msg) }
                 notify(msg, mic = recording)
             }
-            Store.save((Store.get(id) ?: rec).copy(status = Status.DONE, segments = segments))
+            Store.save((Store.get(id) ?: rec).copy(status = Status.DONE, segments = segments, engine = Settings.engine(this)))
         } catch (t: Throwable) {
             Store.save((Store.get(id) ?: rec).copy(status = Status.ERROR, error = t.message ?: t.javaClass.simpleName))
         }

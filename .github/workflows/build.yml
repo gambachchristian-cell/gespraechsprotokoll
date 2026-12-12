@@ -32,5 +32,6 @@ jobs:
           name: Neuester Build
           files: app/build/outputs/apk/debug/app-debug.apk
           prerelease: true
+          body: ${{ github.sha }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

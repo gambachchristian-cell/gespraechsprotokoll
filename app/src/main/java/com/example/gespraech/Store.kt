@@ -27,6 +27,7 @@ data class Recording(
     val segments: List<Segment> = emptyList(),
     val speakerNames: Map<Int, String> = emptyMap(),
     val bookmarks: List<Float> = emptyList(),
+    val engine: String = "",
 ) {
     fun speakerName(i: Int) = speakerNames[i] ?: "Sprecher ${i + 1}"
 
@@ -42,6 +43,7 @@ data class Recording(
         })
         put("names", JSONObject().apply { speakerNames.forEach { (k, v) -> put(k.toString(), v) } })
         put("marks", JSONArray().apply { bookmarks.forEach { put(it.toDouble()) } })
+        put("engine", engine)
     }
 
     companion object {
@@ -61,6 +63,7 @@ data class Recording(
                 },
                 speakerNames = names.keys().asSequence().associate { it.toInt() to names.getString(it) },
                 bookmarks = o.optJSONArray("marks")?.let { a -> (0 until a.length()).map { a.getDouble(it).toFloat() } } ?: emptyList(),
+                engine = o.optString("engine", ""),
             )
         }
     }
