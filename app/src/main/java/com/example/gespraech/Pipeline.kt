@@ -58,6 +58,8 @@ class Pipeline(private val ctx: Context) {
             }
         }
 
+        refine(turns, samples)
+
         // 2) Was wird gesagt?
         val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
@@ -120,9 +122,44 @@ class Pipeline(private val ctx: Context) {
         return result
     }
 
-    /** Ausschnitt + 0,25 s Rand, auf brauchbare Lautstärke gebracht; null = (fast) Stille. */
+    /**
+     * Verschiebt Anfang/Ende jedes Abschnitts bis zur nächsten echten Sprechpause (max. 0,8 s),
+     * damit die Diarisierung keine Wortanfänge oder -enden abschneidet.
+     */
+    private fun refine(turns: List<Turn>, samples: FloatArray) {
+        val fps = 50 // 20-ms-Rahmen
+        val hop = SAMPLE_RATE / fps
+        val n = samples.size / hop
+        if (n < 10 || turns.isEmpty()) return
+        val rms = FloatArray(n) { f ->
+            var sum = 0.0
+            val a = f * hop
+            for (i in a until a + hop) sum += samples[i] * samples[i]
+            sqrt(sum / hop).toFloat()
+        }
+        val floor = rms.sortedArray()[(n * 0.1).toInt()]
+        val thr = max(floor * 3f, 0.004f)
+        val maxExt = 0.8f
+        val total = samples.size / SAMPLE_RATE.toFloat()
+        turns.forEachIndexed { k, t ->
+            val prevEnd = if (k > 0) turns[k - 1].end else 0f
+            val nextStart = if (k < turns.size - 1) turns[k + 1].start else total
+            // Anfang nach vorn
+            var f = (t.start * fps).toInt().coerceIn(0, n - 1)
+            val minF = (max(t.start - maxExt, (prevEnd + t.start) / 2f) * fps).toInt().coerceAtLeast(0)
+            while (f > minF && rms[f - 1] > thr) f--
+            t.start = min(t.start, f / fps.toFloat())
+            // Ende nach hinten
+            var g = (t.end * fps).toInt().coerceIn(0, n - 1)
+            val maxG = (min(t.end + maxExt, (t.end + nextStart) / 2f) * fps).toInt().coerceAtMost(n - 1)
+            while (g < maxG && rms[g + 1] > thr) g++
+            t.end = max(t.end, (g + 1) / fps.toFloat())
+        }
+    }
+
+    /** Ausschnitt + Rand, auf brauchbare Lautstärke gebracht; null = (fast) Stille. */
     private fun prepare(samples: FloatArray, from: Int, to: Int): FloatArray? {
-        val pad = (0.25f * SAMPLE_RATE).toInt()
+        val pad = (0.35f * SAMPLE_RATE).toInt()
         val a = max(0, from - pad)
         val b = min(samples.size, to + pad)
         if (b - a < SAMPLE_RATE / 4) return null
