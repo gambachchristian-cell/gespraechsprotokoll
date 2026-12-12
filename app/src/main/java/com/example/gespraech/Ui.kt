@@ -2,6 +2,11 @@ package com.example.gespraech
 
 import android.content.Intent
 import android.media.MediaPlayer
+import android.media.PlaybackParams
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -113,8 +118,16 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
             if (recording) item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("Aufnahme läuft", fontWeight = FontWeight.Bold)
+                        Text(if (svc.paused) "Pausiert" else "Aufnahme läuft", fontWeight = FontWeight.Bold)
                         LinearProgressIndicator(progress = { svc.level }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { RecordingService.pause(ctx) }) {
+                                Text(if (svc.paused) "▶ Weiter" else "❚❚ Pause")
+                            }
+                            OutlinedButton(onClick = { RecordingService.mark(ctx) }, enabled = !svc.paused) {
+                                Text("🔖 Markieren (${svc.marks})")
+                            }
+                        }
                     }
                 }
             }
@@ -212,6 +225,15 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
 
 // ===================================================================== Detailseite
 
+private fun srtTime(sec: Float): String {
+    val ms = (sec * 1000).toLong()
+    return String.format(Locale.US, "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+private fun toSrt(rec: Recording): String = rec.segments.mapIndexed { i, s ->
+    "${i + 1}\n${srtTime(s.start)} --> ${srtTime(s.end)}\n${rec.speakerName(s.speaker)}: ${s.text}\n"
+}.joinToString("\n")
+
 private val stopwords = setOf(
     "dass", "auch", "aber", "oder", "wenn", "dann", "noch", "schon", "mehr", "sehr", "also", "doch",
     "eine", "einen", "einem", "einer", "dies", "diese", "dieser", "dieses", "dazu", "dafür", "damit",
@@ -268,6 +290,25 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     var playing by remember { mutableStateOf(false) }
     var posMs by remember { mutableStateOf(0) }
     var dragging by remember { mutableStateOf(false) }
+    var speed by remember { mutableStateOf(1f) }
+    fun cycleSpeed() {
+        val order = listOf(1f, 1.25f, 1.5f, 2f, 0.75f)
+        speed = order[(order.indexOf(speed) + 1) % order.size]
+        runCatching {
+            val was = player.isPlaying
+            player.playbackParams = PlaybackParams().setSpeed(speed)
+            if (!was) player.pause() // manche Android-Versionen starten beim Setzen des Tempos
+        }
+    }
+    var renameTitle by remember { mutableStateOf(false) }
+    var exportData by remember { mutableStateOf("") }
+    fun writeTo(uri: android.net.Uri?) {
+        uri ?: return
+        runCatching { ctx.contentResolver.openOutputStream(uri)?.use { it.write(exportData.toByteArray()) } }
+    }
+    val txtSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { writeTo(it) }
+    val srtSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { writeTo(it) }
+    val fileBase = rec.title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
     val totalMs = maxOf(1, (rec.durationSec * 1000).toInt())
 
     LaunchedEffect(player) {
@@ -312,7 +353,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(rec.title, maxLines = 1) },
+            title = { Text(rec.title, maxLines = 1, modifier = Modifier.clickable { renameTitle = true }) },
             navigationIcon = { TextButton(onClick = onBack) { Text("‹ Zurück") } },
         )
     }) { pad ->
@@ -325,6 +366,9 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                         Button(onClick = { togglePlay() }) { Text(if (playing) "❚❚" else "▶") }
                         OutlinedButton(onClick = { seek(posMs - 10_000) }) { Text("−10 s") }
                         OutlinedButton(onClick = { seek(posMs + 10_000) }) { Text("+10 s") }
+                        OutlinedButton(onClick = { cycleSpeed() }) {
+                            Text((if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×")
+                        }
                     }
                     Slider(
                         value = posMs.toFloat().coerceIn(0f, totalMs.toFloat()),
@@ -385,7 +429,23 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                                     Text(if (rec.status == Status.DONE) "Neu auswerten" else "Verarbeiten")
                                 }
                             }
+                            TextButton(onClick = { renameTitle = true }) { Text("Umbenennen") }
                             TextButton(onClick = { confirmDelete = true }) { Text("Löschen") }
+                        }
+                        if (rec.status == Status.DONE) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { exportData = exportText(); txtSaver.launch("$fileBase.txt") }) { Text("Als TXT speichern") }
+                                OutlinedButton(onClick = { exportData = toSrt(rec); srtSaver.launch("$fileBase.srt") }) { Text("Als SRT") }
+                            }
+                        }
+                        if (rec.bookmarks.isNotEmpty()) {
+                            Text("Lesezeichen", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rec.bookmarks.forEach { t ->
+                                    AssistChip(onClick = { seek((t * 1000).toInt()); runCatching { player.start() } },
+                                        label = { Text("🔖 ${fmt(t)}") })
+                                }
+                            }
                         }
                         if (speakerIds.isNotEmpty()) {
                             Text("Sprecher (zum Umbenennen antippen)", style = MaterialTheme.typography.labelLarge)
@@ -422,6 +482,20 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
         }
     }
 
+    if (renameTitle) {
+        var t by remember { mutableStateOf(rec.title) }
+        AlertDialog(
+            onDismissRequest = { renameTitle = false },
+            title = { Text("Aufnahme umbenennen") },
+            text = { OutlinedTextField(t, { t = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    Store.save(rec.copy(title = t.trim().ifEmpty { rec.title })); renameTitle = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { renameTitle = false }) { Text("Abbrechen") } },
+        )
+    }
     editing?.let { idx ->
         val seg = rec.segments.getOrNull(idx)
         if (seg == null) { editing = null } else {

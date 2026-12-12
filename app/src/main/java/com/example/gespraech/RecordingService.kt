@@ -31,6 +31,8 @@ data class ServiceState(
     val level: Float = 0f,
     val processingId: String? = null,
     val progress: String = "",
+    val paused: Boolean = false,
+    val marks: Int = 0,
 )
 
 /** Foreground-Service: nimmt auf (Mikrofon) und verarbeitet danach nacheinander die Warteschlange. */
@@ -40,6 +42,8 @@ class RecordingService : Service() {
         const val ACTION_START = "start"
         const val ACTION_STOP = "stop"
         const val ACTION_PROCESS = "process"
+        const val ACTION_PAUSE = "pause"
+        const val ACTION_MARK = "mark"
         const val EXTRA_ID = "id"
         private const val CHANNEL = "main"
         private const val NOTIF_ID = 1
@@ -52,12 +56,21 @@ class RecordingService : Service() {
         fun stop(ctx: Context) = ctx.startService(
             Intent(ctx, RecordingService::class.java).setAction(ACTION_STOP))
 
+        fun pause(ctx: Context) = ctx.startService(
+            Intent(ctx, RecordingService::class.java).setAction(ACTION_PAUSE))
+
+        fun mark(ctx: Context) = ctx.startService(
+            Intent(ctx, RecordingService::class.java).setAction(ACTION_MARK))
+
         fun process(ctx: Context, id: String) = ctx.startForegroundService(
             Intent(ctx, RecordingService::class.java).setAction(ACTION_PROCESS).putExtra(EXTRA_ID, id))
     }
 
     @Volatile private var stopRequested = false
     @Volatile private var recording = false
+    @Volatile private var paused = false
+    @Volatile private var recSamples = 0L
+    private val marks = mutableListOf<Float>()
     private val pending = AtomicInteger(0)
     private val worker = Executors.newSingleThreadExecutor()
 
@@ -67,6 +80,15 @@ class RecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> startRecording()
             ACTION_STOP -> stopRequested = true
+            ACTION_PAUSE -> if (recording) {
+                paused = !paused
+                state.update { it.copy(paused = paused) }
+                notify(if (paused) "Aufnahme pausiert" else "Aufnahme läuft", mic = true)
+            }
+            ACTION_MARK -> if (recording && !paused) {
+                val n = synchronized(marks) { marks += recSamples / SAMPLE_RATE.toFloat(); marks.size }
+                state.update { it.copy(marks = n) }
+            }
             ACTION_PROCESS -> {
                 goForeground("Verarbeitung läuft …", mic = recording)
                 intent.getStringExtra(EXTRA_ID)?.let { enqueue(it) }
@@ -81,6 +103,9 @@ class RecordingService : Service() {
         if (recording) return
         recording = true
         stopRequested = false
+        paused = false
+        recSamples = 0L
+        synchronized(marks) { marks.clear() }
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
         val title = "Gespräch " + SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY).format(Date(now))
@@ -113,6 +138,10 @@ class RecordingService : Service() {
                         val n = ar.read(buf, 0, buf.size)
                         if (n < 0) break
                         if (n == 0) continue
+                        if (paused) {
+                            state.update { it.copy(level = 0f) }
+                            continue // Audio verwerfen, solange pausiert
+                        }
                         var peak = 0
                         for (i in 0 until n) {
                             val s = buf[i].toInt()
@@ -122,6 +151,7 @@ class RecordingService : Service() {
                         }
                         raf.write(bytes, 0, n * 2)
                         samples += n
+                        recSamples = samples
                         state.update {
                             it.copy(elapsedSec = (samples / SAMPLE_RATE).toInt(), level = (peak / 32768f).coerceIn(0f, 1f))
                         }
@@ -141,12 +171,14 @@ class RecordingService : Service() {
             if (dur < 1f) {
                 Store.delete(id)
             } else {
-                Store.save(rec.copy(durationSec = dur, status = Status.QUEUED, error = error))
+                Store.save(rec.copy(durationSec = dur, status = Status.QUEUED, error = error,
+                    bookmarks = synchronized(marks) { marks.toList() }))
                 enqueue(id)
             }
         }
         recording = false
-        state.update { it.copy(recordingId = null, elapsedSec = 0, level = 0f) }
+        paused = false
+        state.update { it.copy(recordingId = null, elapsedSec = 0, level = 0f, paused = false, marks = 0) }
         finishIfIdle()
     }
 
@@ -204,6 +236,9 @@ class RecordingService : Service() {
         if (mic) {
             val stop = PendingIntent.getService(this, 1,
                 Intent(this, RecordingService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+            val pause = PendingIntent.getService(this, 2,
+                Intent(this, RecordingService::class.java).setAction(ACTION_PAUSE), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(0, if (paused) "Weiter" else "Pause", pause)
             b.addAction(0, "Stopp", stop)
         }
         return b.build()
