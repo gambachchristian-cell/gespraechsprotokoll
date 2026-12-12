@@ -10,6 +10,7 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarization
 import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import java.io.File
@@ -26,6 +27,7 @@ class Pipeline(private val ctx: Context) {
     private class Turn(var start: Float, var end: Float, val speaker: Int)
 
     fun run(wav: File, progress: (String) -> Unit): List<Segment> {
+        check(ModelManager.isReady(Settings.engine(ctx))) { "Modelle fehlen – bitte auf der Startseite herunterladen" }
         progress("Lade Audio …")
         val samples = Wav.readFloats(wav)
         if (samples.size < SAMPLE_RATE) return emptyList()
@@ -59,14 +61,23 @@ class Pipeline(private val ctx: Context) {
         // 2) Was wird gesagt?
         val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-            modelConfig = OfflineModelConfig(
+            modelConfig = if (Settings.engine(ctx) == Settings.PARAKEET) OfflineModelConfig(
+                transducer = OfflineTransducerModelConfig(
+                    encoder = ModelManager.path("parakeet-encoder.onnx"),
+                    decoder = ModelManager.path("parakeet-decoder.onnx"),
+                    joiner = ModelManager.path("parakeet-joiner.onnx"),
+                ),
+                tokens = ModelManager.path("parakeet-tokens.txt"),
+                numThreads = 4,
+                modelType = "nemo_transducer",
+            ) else OfflineModelConfig(
                 whisper = OfflineWhisperModelConfig(
-                    encoder = ModelManager.whisperEncoder,
-                    decoder = ModelManager.whisperDecoder,
+                    encoder = ModelManager.path("whisper-encoder.onnx"),
+                    decoder = ModelManager.path("whisper-decoder.onnx"),
                     language = Settings.language(ctx),
                     task = "transcribe",
                 ),
-                tokens = ModelManager.whisperTokens,
+                tokens = ModelManager.path("whisper-tokens.txt"),
                 numThreads = 4,
                 modelType = "whisper",
             ),

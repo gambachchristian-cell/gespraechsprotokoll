@@ -147,7 +147,12 @@ object Wav {
 }
 
 object Settings {
+    const val PARAKEET = "parakeet"
+    const val WHISPER = "whisper"
     private fun p(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    /** Erkennungsmodell: "parakeet" (genauer) oder "whisper" (kleiner) */
+    fun engine(ctx: Context) = p(ctx).getString("engine", PARAKEET) ?: PARAKEET
+    fun setEngine(ctx: Context, v: String) = p(ctx).edit().putString("engine", v).apply()
     /** -1 = automatisch */
     fun speakers(ctx: Context) = p(ctx).getInt("speakers", -1)
     fun setSpeakers(ctx: Context, v: Int) = p(ctx).edit().putInt("speakers", v).apply()

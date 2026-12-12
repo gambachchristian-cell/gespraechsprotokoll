@@ -78,14 +78,25 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     val svc by RecordingService.state.collectAsState()
     val models by ModelManager.state.collectAsState()
     val recording = svc.recordingId != null
+    val ctx = LocalContext.current
+    var engine by remember { mutableStateOf(Settings.engine(ctx)) }
+    var toDelete by remember { mutableStateOf<Recording?>(null) }
+
+    toDelete?.let { r ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Gespräch löschen?") },
+            text = { Text("„${r.title}“ (Audio und Transkript) wird unwiderruflich gelöscht.") },
+            confirmButton = { TextButton(onClick = { Store.delete(r.id); toDelete = null }) { Text("Löschen") } },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Abbrechen") } },
+        )
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Gesprächsprotokoll") }) },
         floatingActionButton = {
-            if (models is ModelState.Ready) {
-                ExtendedFloatingActionButton(onClick = onToggleRecord) {
-                    Text(if (recording) "■  Stopp  ${fmt(svc.elapsedSec.toFloat())}" else "●  Aufnehmen")
-                }
+            ExtendedFloatingActionButton(onClick = onToggleRecord) {
+                Text(if (recording) "■  Stopp  ${fmt(svc.elapsedSec.toFloat())}" else "●  Aufnehmen")
             }
         },
     ) { pad ->
@@ -93,8 +104,12 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
             Modifier.padding(pad).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { ModelCard(models) }
-            if (models is ModelState.Ready) item { SettingsCard() }
+            item { ModelCard(models, engine) }
+            item {
+                SettingsCard(engine) {
+                    engine = it; Settings.setEngine(ctx, it); ModelManager.refresh()
+                }
+            }
             if (recording) item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
@@ -127,6 +142,11 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                             Text(it.text, maxLines = 2, style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(top = 4.dp))
                         }
+                        if (r.status != Status.RECORDING && r.status != Status.PROCESSING) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { toDelete = r }) { Text("Löschen") }
+                            }
+                        }
                     }
                 }
             }
@@ -136,14 +156,16 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
 }
 
 @Composable
-private fun ModelCard(state: ModelState) {
+private fun ModelCard(state: ModelState, engine: String) {
     when (state) {
         ModelState.Ready -> Unit
         ModelState.Missing, is ModelState.Error -> Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Einmalige Einrichtung", fontWeight = FontWeight.Bold)
-                Text("Für Sprechererkennung und Transkription werden KI-Modelle (ca. 450 MB) geladen. " +
-                    "Danach läuft alles offline auf dem Gerät. WLAN empfohlen.")
+                Text("Für Sprechererkennung und Transkription werden KI-Modelle geladen (" +
+                    (if (engine == Settings.PARAKEET) "Parakeet, ca. 550 MB Download, ca. 700 MB Speicher" else "Whisper, ca. 450 MB") +
+                    "). Danach läuft alles offline auf dem Gerät. WLAN empfohlen. " +
+                    "Aufnehmen geht schon vorher, ausgewertet wird nach dem Download.")
                 if (state is ModelState.Error) Text("Fehler: ${state.msg}", color = MaterialTheme.colorScheme.error)
                 Button(onClick = { ModelManager.download() }) { Text("Modelle herunterladen") }
             }
@@ -158,12 +180,18 @@ private fun ModelCard(state: ModelState) {
 }
 
 @Composable
-private fun SettingsCard() {
+private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
     val ctx = LocalContext.current
     var speakers by remember { mutableStateOf(Settings.speakers(ctx)) }
     var lang by remember { mutableStateOf(Settings.language(ctx)) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Spracherkennung", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(Settings.PARAKEET to "Genau (Parakeet)", Settings.WHISPER to "Klein (Whisper)").forEach { (v, label) ->
+                    FilterChip(selected = engine == v, onClick = { onEngine(v) }, label = { Text(label) })
+                }
+            }
             Text("Anzahl Sprecher", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(-1 to "Auto", 2 to "2", 3 to "3", 4 to "4", 5 to "5").forEach { (v, label) ->
@@ -171,7 +199,7 @@ private fun SettingsCard() {
                         label = { Text(label) })
                 }
             }
-            Text("Sprache", style = MaterialTheme.typography.labelLarge)
+            Text(if (engine == Settings.PARAKEET) "Sprache (nur Whisper, Parakeet erkennt sie selbst)" else "Sprache", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("de" to "Deutsch", "en" to "English", "" to "Auto").forEach { (v, label) ->
                     FilterChip(selected = lang == v, onClick = { lang = v; Settings.setLanguage(ctx, v) },

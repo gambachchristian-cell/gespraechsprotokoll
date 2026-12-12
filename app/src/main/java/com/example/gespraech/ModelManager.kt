@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,64 +20,112 @@ sealed interface ModelState {
 }
 
 /**
- * Lädt beim ersten Start die ONNX-Modelle (einmalig, danach offline):
- *  - pyannote-segmentation-3.0  -> wer spricht wann
- *  - 3D-Speaker ERes2Net        -> Sprecher-Embeddings
- *  - Whisper (small, int8)      -> Transkription, mehrsprachig inkl. Deutsch
+ * Lädt die ONNX-Modelle (einmalig, danach offline):
+ *  - pyannote-segmentation-3.0 + 3D-Speaker  -> wer spricht wann
+ *  - NVIDIA Parakeet TDT 0.6b v3 (int8)      -> Transkription, genau, 25 Sprachen inkl. Deutsch
+ *  - oder Whisper small (int8)               -> kleinere Alternative
  */
 object ModelManager {
-    private const val WHISPER = "small" // "base" = kleiner/schneller, ungenauer
     private const val HF = "https://huggingface.co/csukuangfj"
+    private const val GH = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+    private const val PARAKEET_TAR = "$GH/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
+    private const val WHISPER = "small"
 
-    private class Item(val file: String, val url: String, val weight: Float)
-
-    private val items = listOf(
-        Item("segmentation.onnx", "$HF/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx", 0.02f),
-        Item("embedding.onnx",
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx", 0.08f),
-        Item("whisper-tokens.txt", "$HF/sherpa-onnx-whisper-$WHISPER/resolve/main/$WHISPER-tokens.txt", 0.01f),
-        Item("whisper-encoder.onnx", "$HF/sherpa-onnx-whisper-$WHISPER/resolve/main/$WHISPER-encoder.int8.onnx", 0.35f),
-        Item("whisper-decoder.onnx", "$HF/sherpa-onnx-whisper-$WHISPER/resolve/main/$WHISPER-decoder.int8.onnx", 0.54f),
-    )
+    private class Step(val label: String, val weight: Float, val skip: () -> Boolean,
+                       val run: ((Float) -> Unit) -> Unit)
 
     private lateinit var dir: File
+    private lateinit var appCtx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val state = MutableStateFlow<ModelState>(ModelState.Missing)
 
+    private val common = listOf("segmentation.onnx", "embedding.onnx")
+    private val parakeetFiles = listOf("parakeet-encoder.onnx", "parakeet-decoder.onnx", "parakeet-joiner.onnx", "parakeet-tokens.txt")
+    private val whisperFiles = listOf("whisper-tokens.txt", "whisper-encoder.onnx", "whisper-decoder.onnx")
+
     fun init(ctx: Context) {
+        appCtx = ctx.applicationContext
         dir = File(ctx.filesDir, "models").apply { mkdirs() }
-        state.value = if (allPresent()) ModelState.Ready else ModelState.Missing
+        refresh()
     }
 
-    private fun allPresent() = items.all { File(dir, it.file).length() > 0 }
-    fun path(name: String): String = File(dir, name).absolutePath
+    private fun has(name: String) = File(dir, name).length() > 0
+    fun isReady(engine: String) =
+        (common + if (engine == Settings.PARAKEET) parakeetFiles else whisperFiles).all(::has)
 
+    /** Nach Wechsel des Erkennungsmodells aufrufen. */
+    fun refresh() {
+        if (state.value is ModelState.Downloading) return
+        state.value = if (isReady(Settings.engine(appCtx))) ModelState.Ready else ModelState.Missing
+    }
+
+    fun path(name: String): String = File(dir, name).absolutePath
     val segmentation get() = path("segmentation.onnx")
     val embedding get() = path("embedding.onnx")
-    val whisperTokens get() = path("whisper-tokens.txt")
-    val whisperEncoder get() = path("whisper-encoder.onnx")
-    val whisperDecoder get() = path("whisper-decoder.onnx")
+
+    private fun fileStep(file: String, url: String, weight: Float) =
+        Step(file, weight, { has(file) }) { cb -> fetch(url, File(dir, file), cb) }
 
     fun download() {
         if (state.value is ModelState.Downloading) return
+        val engine = Settings.engine(appCtx)
         state.value = ModelState.Downloading("Starte …", 0f)
         scope.launch {
             try {
-                var done = 0f
-                for (it in items) {
-                    val dest = File(dir, it.file)
-                    if (dest.length() > 0) { done += it.weight; continue }
-                    val base = done
-                    fetch(it.url, dest) { frac ->
-                        state.value = ModelState.Downloading(it.file, base + frac * it.weight)
+                val steps = mutableListOf<Step>()
+                steps += fileStep("segmentation.onnx", "$HF/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx", 0.01f)
+                steps += fileStep("embedding.onnx",
+                    "$GH/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx", 0.04f)
+                if (engine == Settings.PARAKEET) {
+                    val tar = File(dir, "parakeet.tar.bz2")
+                    steps += Step("Parakeet-Modell", 0.75f, { parakeetFiles.all(::has) || tar.exists() }) { cb ->
+                        fetch(PARAKEET_TAR, tar, cb)
                     }
-                    done += it.weight
+                    steps += Step("Entpacke Modell (dauert 1–3 Min.)", 0.20f, { parakeetFiles.all(::has) }) { cb ->
+                        extract(tar, mapOf(
+                            "encoder.int8.onnx" to "parakeet-encoder.onnx",
+                            "decoder.int8.onnx" to "parakeet-decoder.onnx",
+                            "joiner.int8.onnx" to "parakeet-joiner.onnx",
+                            "tokens.txt" to "parakeet-tokens.txt"), cb)
+                        tar.delete()
+                    }
+                } else {
+                    val w = "$HF/sherpa-onnx-whisper-$WHISPER/resolve/main/$WHISPER"
+                    steps += fileStep("whisper-tokens.txt", "$w-tokens.txt", 0.01f)
+                    steps += fileStep("whisper-encoder.onnx", "$w-encoder.int8.onnx", 0.35f)
+                    steps += fileStep("whisper-decoder.onnx", "$w-decoder.int8.onnx", 0.59f)
                 }
-                state.value = ModelState.Ready
+                val total = steps.sumOf { it.weight.toDouble() }.toFloat()
+                var done = 0f
+                for (st in steps) {
+                    if (!st.skip()) {
+                        val base = done
+                        state.value = ModelState.Downloading(st.label, base / total)
+                        st.run { f -> state.value = ModelState.Downloading(st.label, (base + f * st.weight) / total) }
+                    }
+                    done += st.weight
+                }
+                state.value = if (isReady(engine)) ModelState.Ready else ModelState.Error("Dateien unvollständig")
             } catch (t: Throwable) {
                 state.value = ModelState.Error(t.message ?: t.javaClass.simpleName)
             }
         }
+    }
+
+    private fun extract(tar: File, wanted: Map<String, String>, onProgress: (Float) -> Unit) {
+        var found = 0
+        TarArchiveInputStream(BZip2CompressorInputStream(tar.inputStream().buffered(1 shl 16))).use { t ->
+            while (true) {
+                val e = t.nextTarEntry ?: break
+                if (e.isDirectory) continue
+                val target = wanted[e.name.substringAfterLast('/')] ?: continue
+                val part = File(dir, "$target.part")
+                part.outputStream().buffered(1 shl 16).use { out -> t.copyTo(out) }
+                if (!part.renameTo(File(dir, target))) error("Konnte $target nicht speichern")
+                onProgress(++found / wanted.size.toFloat())
+            }
+        }
+        if (found < wanted.size) error("Archiv unvollständig")
     }
 
     private fun fetch(url: String, dest: File, onProgress: (Float) -> Unit) {
