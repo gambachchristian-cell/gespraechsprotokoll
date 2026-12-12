@@ -2,7 +2,13 @@ package com.example.gespraech
 
 import android.content.Intent
 import android.media.MediaPlayer
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -178,7 +184,46 @@ private fun SettingsCard() {
 
 // ===================================================================== Detailseite
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val stopwords = setOf(
+    "dass", "auch", "aber", "oder", "wenn", "dann", "noch", "schon", "mehr", "sehr", "also", "doch",
+    "eine", "einen", "einem", "einer", "dies", "diese", "dieser", "dieses", "dazu", "dafür", "damit",
+    "weil", "wird", "werden", "wurde", "habe", "haben", "hatte", "sind", "sein", "kann", "können",
+    "muss", "müssen", "wollen", "will", "ganz", "mein", "meine", "dein", "deine", "ihre", "unsere",
+    "hier", "dort", "immer", "jetzt", "heute", "gestern", "morgen", "mal", "man", "ich", "wir", "sie",
+    "that", "this", "with", "have", "they", "there", "what", "about", "would", "could", "from",
+)
+
+/** Kein KI-Text, sondern Statistik: Sprechanteile + häufige Stichwörter. */
+private fun overview(rec: Recording): String? {
+    if (rec.segments.isEmpty()) return null
+    val total = rec.segments.sumOf { (it.end - it.start).toDouble() }.coerceAtLeast(1.0)
+    val shares = rec.segments.groupBy { it.speaker }
+        .mapValues { (_, v) -> v.sumOf { (it.end - it.start).toDouble() } / total }
+        .entries.sortedByDescending { it.value }
+        .joinToString("\n") { "${rec.speakerName(it.key)}: ${(it.value * 100).toInt()} % Sprechzeit" }
+    val words = rec.segments.flatMap { it.text.split(Regex("[^\\p{L}]+")) }.filter { it.length >= 4 }
+    fun top(list: List<String>) = list.filter { it.lowercase() !in stopwords }
+        .groupingBy { it.lowercase() }.eachCount().filter { it.value >= 2 }
+        .entries.sortedByDescending { it.value }.take(6).map { it.key.replaceFirstChar { c -> c.uppercase() } }
+    val keys = top(words.filter { it.first().isUpperCase() }).ifEmpty { top(words.filter { it.length >= 6 }) }
+    return shares + if (keys.isNotEmpty()) "\nStichwörter: " + keys.joinToString(", ") else ""
+}
+
+private fun highlight(text: String, q: String): AnnotatedString {
+    if (q.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        var i = 0
+        while (true) {
+            val j = text.indexOf(q, i, ignoreCase = true)
+            if (j < 0) { append(text.substring(i)); break }
+            append(text.substring(i, j))
+            withStyle(SpanStyle(background = Color(0xFFFFEB3B), color = Color.Black)) { append(text.substring(j, j + q.length)) }
+            i = j + q.length
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DetailScreen(id: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -217,10 +262,17 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     val cur = if (posMs > 0 || playing) rec.segments.indexOfLast { posMs / 1000f >= it.start } else -1
     val listState = rememberLazyListState()
     LaunchedEffect(cur, playing) {
-        if (playing && cur >= 0) listState.animateScrollToItem(cur + 1) // +1 = Kopf-Item
+        if (playing && cur >= 0 && query.isBlank()) listState.animateScrollToItem(cur + 1) // +1 = Kopf-Item
     }
 
     var renaming by remember { mutableStateOf<Int?>(null) }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var query by remember { mutableStateOf("") }
+    val q = query.trim()
+    val shown = remember(rec.segments, q) {
+        rec.segments.withIndex().filter { q.isEmpty() || it.value.text.contains(q, ignoreCase = true) }
+    }
+    val summary = remember(rec.segments, rec.speakerNames) { overview(rec) }
     var confirmDelete by remember { mutableStateOf(false) }
     val speakerIds = rec.segments.map { it.speaker }.distinct().sorted()
     val words = rec.segments.sumOf { it.text.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
@@ -268,6 +320,26 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
             ) {
                 item {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        summary?.let {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text("Überblick", fontWeight = FontWeight.Bold)
+                                    Text("${fmt(rec.durationSec)} · $words Wörter", style = MaterialTheme.typography.bodySmall)
+                                    Text(it, modifier = Modifier.padding(top = 4.dp))
+                                }
+                            }
+                        }
+                        if (rec.segments.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = query, onValueChange = { query = it }, singleLine = true,
+                                label = { Text("Im Transkript suchen") },
+                                supportingText = {
+                                    Text(if (q.isEmpty()) "Abschnitt lange drücken = Text/Sprecher korrigieren"
+                                    else "${shown.size} Treffer")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Text(statusLabel(rec.status))
                         if (rec.status == Status.PROCESSING) {
                             Text(svc.progress)
@@ -297,9 +369,12 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                         }
                     }
                 }
-                itemsIndexed(rec.segments) { i, seg ->
+                items(shown, key = { it.index }) { (i, seg) ->
                     Card(
-                        Modifier.fillMaxWidth().clickable { seek((seg.start * 1000).toInt()); runCatching { player.start() } },
+                        Modifier.fillMaxWidth().combinedClickable(
+                            onClick = { seek((seg.start * 1000).toInt()); runCatching { player.start() } },
+                            onLongClick = { editing = i },
+                        ),
                         colors = if (i == cur) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                         else CardDefaults.cardColors(),
                     ) {
@@ -310,7 +385,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelLarge,
                             )
-                            Text(seg.text, modifier = Modifier.padding(top = 2.dp))
+                            Text(highlight(seg.text, q), modifier = Modifier.padding(top = 2.dp))
                         }
                     }
                 }
@@ -319,6 +394,37 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
         }
     }
 
+    editing?.let { idx ->
+        val seg = rec.segments.getOrNull(idx)
+        if (seg == null) { editing = null } else {
+            var text by remember(idx) { mutableStateOf(seg.text) }
+            var spk by remember(idx) { mutableStateOf(seg.speaker) }
+            AlertDialog(
+                onDismissRequest = { editing = null },
+                title = { Text("Abschnitt korrigieren · ${fmt(seg.start)}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth())
+                        Text("Sprecher", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            speakerIds.forEach { sp ->
+                                FilterChip(selected = spk == sp, onClick = { spk = sp }, label = { Text(rec.speakerName(sp)) })
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val list = rec.segments.toMutableList()
+                        list[idx] = seg.copy(text = text.trim(), speaker = spk)
+                        Store.save(rec.copy(segments = list))
+                        editing = null
+                    }) { Text("Speichern") }
+                },
+                dismissButton = { TextButton(onClick = { editing = null }) { Text("Abbrechen") } },
+            )
+        }
+    }
     renaming?.let { sp ->
         var name by remember { mutableStateOf(rec.speakerName(sp)) }
         AlertDialog(
