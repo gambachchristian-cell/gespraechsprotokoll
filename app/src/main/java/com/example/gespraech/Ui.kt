@@ -572,6 +572,20 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     }
     val txtSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { writeTo(it) }
     val srtSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { writeTo(it) }
+    val wavSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-wav")) { uri ->
+        if (uri != null) runCatching {
+            ctx.contentResolver.openOutputStream(uri)?.use { o -> Store.wav(rec.id).inputStream().use { it.copyTo(o) } }
+        }
+    }
+    val levelInfo = remember(rec.id) {
+        runCatching {
+            val f = Wav.readFloats(Store.wav(rec.id))
+            var peak = 0f; var sum = 0.0; var clip = 0
+            for (x in f) { val a = kotlin.math.abs(x); if (a > peak) peak = a; sum += x * x; if (a > 0.98f) clip++ }
+            val rms = kotlin.math.sqrt(sum / maxOf(1, f.size)).toFloat()
+            "Pegel: Spitze ${(peak * 100).toInt()} %, Mittel ${"%.1f".format(rms * 100)} %, übersteuert ${"%.2f".format(clip * 100f / maxOf(1, f.size))} %"
+        }.getOrDefault("")
+    }
     val fileBase = rec.title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
     val totalMs = maxOf(1, (rec.durationSec * 1000).toInt())
 
@@ -729,6 +743,10 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                                 OutlinedButton(onClick = { exportData = exportText(); txtSaver.launch("$fileBase.txt") }) { Text("Als TXT speichern") }
                                 OutlinedButton(onClick = { exportData = toSrt(rec); srtSaver.launch("$fileBase.srt") }) { Text("Als SRT") }
                             }
+                        }
+                        if (levelInfo.isNotEmpty()) Text(levelInfo, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { wavSaver.launch("$fileBase.wav") }) { Text("Audio speichern") }
                         }
                         if (rec.bookmarks.isNotEmpty()) {
                             Text("Lesezeichen", style = MaterialTheme.typography.labelLarge)
