@@ -127,7 +127,7 @@ class RecordingService : Service() {
             val buf = ShortArray(maxOf(minBuf / 2, 8000))
             val mode = Settings.mic(this)
             val gain = Settings.gain(this)
-            val source = if (mode == 0) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+            val source = Mic.source(mode)
             val ar = AudioRecord(source, SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, buf.size * 4)
             if (ar.state != AudioRecord.STATE_INITIALIZED) {

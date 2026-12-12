@@ -7,6 +7,7 @@ import android.media.PlaybackParams
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -105,6 +106,7 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     var toDelete by remember { mutableStateOf<Recording?>(null) }
     var update by remember { mutableStateOf(false) }
     var showTest by remember { mutableStateOf(false) }
+    var showCompare by remember { mutableStateOf(false) }
     val importBusy by AudioImport.busy.collectAsState()
     val importErr by AudioImport.error.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -117,7 +119,8 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
         else { history.add(svc.level); if (history.size > 48) history.removeAt(0) }
     }
 
-    if (showTest) SpeechTestDialog { showTest = false }
+    if (showTest) SpeechTestDialog({ showTest = false }, { showTest = false; showCompare = true })
+    if (showCompare) MicCompareDialog { showCompare = false }
 
     toDelete?.let { r ->
         AlertDialog(
@@ -321,7 +324,7 @@ private sealed interface TestState {
 }
 
 @Composable
-private fun SpeechTestDialog(onDismiss: () -> Unit) {
+private fun SpeechTestDialog(onDismiss: () -> Unit, onCompare: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var st by remember { mutableStateOf<TestState>(TestState.Idle) }
@@ -360,7 +363,7 @@ private fun SpeechTestDialog(onDismiss: () -> Unit) {
         player.reset(); player.setDataSource(SpeechTest.file(ctx).path); player.prepare(); player.start()
     }
 
-    val micName = listOf("Standard", "Sprache", "Rauschfilter").getOrElse(Settings.mic(ctx)) { "?" }
+    val micName = Mic.names.getOrElse(Settings.mic(ctx)) { "?" }
     val engineName = if (Settings.engine(ctx) == Settings.PARAKEET) "Parakeet" else "Whisper"
 
     AlertDialog(
@@ -409,6 +412,91 @@ private fun SpeechTestDialog(onDismiss: () -> Unit) {
                 is TestState.Rec -> TextButton(onClick = { stopFlag.set(true) }) { Text("■ Stopp") }
                 TestState.Busy -> {}
             }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { stopFlag.set(true); onCompare() }) { Text("Mikrofone vergleichen") }
+                TextButton(onClick = { stopFlag.set(true); onDismiss() }) { Text("Schließen") }
+            }
+        },
+    )
+}
+
+private class MicResult(val name: String, val text: String, val rms: Float, val peak: Float, val err: String? = null)
+
+/** Nimmt denselben Satz nacheinander mit allen Mikrofon-Arten auf und zeigt, was jeweils erkannt wird. */
+@Composable
+private fun MicCompareDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val results = remember { mutableStateListOf<MicResult>() }
+    var step by remember { mutableStateOf(-1) } // -1 = noch nicht gestartet, Mic.names.size = fertig
+    var phase by remember { mutableStateOf("") }
+    val stopFlag = remember { AtomicBoolean(false) }
+    DisposableEffect(Unit) { onDispose { stopFlag.set(true) } }
+
+    fun run() {
+        results.clear(); stopFlag.set(false); step = 0
+        scope.launch(Dispatchers.IO) {
+            for (v in Mic.names.indices) {
+                if (stopFlag.get()) return@launch
+                step = v
+                val name = Mic.names[v]
+                val f = java.io.File(ctx.cacheDir, "cmp$v.wav")
+                try {
+                    phase = "Bereit machen …"
+                    delay(1500)
+                    phase = "● Sprich jetzt den Satz"
+                    SpeechTest.record(ctx, 7, { stopFlag.get() }, v, f) { _, _ -> }
+                    phase = "Erkenne …"
+                    val samples = Wav.readFloats(f)
+                    var sum = 0.0; var peak = 0f
+                    for (x in samples) { sum += x * x; peak = maxOf(peak, kotlin.math.abs(x)) }
+                    val rms = if (samples.isEmpty()) 0f else kotlin.math.sqrt(sum / samples.size).toFloat()
+                    results.add(MicResult(name, Pipeline(ctx).transcribeOnce(samples), rms, peak))
+                } catch (t: Throwable) {
+                    results.add(MicResult(name, "", 0f, 0f, t.message ?: "nicht verfügbar"))
+                }
+            }
+            step = Mic.names.size
+        }
+    }
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) run() }
+    fun begin() {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) run()
+        else perm.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    AlertDialog(
+        onDismissRequest = { stopFlag.set(true); onDismiss() },
+        title = { Text("Mikrofone vergleichen") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (step < 0) Text("Die App nimmt nacheinander mit ${Mic.names.size} Mikrofon-Arten auf (je 7 Sekunden). " +
+                    "Sprich jedes Mal denselben Satz, z. B. „Heute wäre ein super Tag zum Wandern“. " +
+                    "Am Ende siehst du, was jeweils verstanden wurde.")
+                else if (step < Mic.names.size) {
+                    Text("${step + 1} / ${Mic.names.size}: ${Mic.names[step]}", fontWeight = FontWeight.Bold)
+                    Text(phase)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                results.forEach { r ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(r.name, fontWeight = FontWeight.Bold)
+                            Text(r.err?.let { "Nicht verfügbar: $it" } ?: r.text.ifBlank { "(nichts erkannt)" })
+                            if (r.err == null) Text(
+                                "Pegel ${(r.rms * 100).toInt()} %" + if (r.peak > 0.98f) " · ⚠ übersteuert" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (step >= Mic.names.size) Text("Wähle in den Einstellungen die Art mit dem besten Text.")
+            }
+        },
+        confirmButton = {
+            if (step < 0 || step >= Mic.names.size) TextButton(onClick = { begin() }) { Text(if (step < 0) "Start" else "Nochmal") }
         },
         dismissButton = { TextButton(onClick = { stopFlag.set(true); onDismiss() }) { Text("Schließen") } },
     )
@@ -466,8 +554,8 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
                     }
                 }
                 Text("Mikrofon (bei schlechter Erkennung durchprobieren)", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "Standard", 1 to "Sprache", 2 to "Rauschfilter").forEach { (v, label) ->
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Mic.names.mapIndexed { i, n -> i to n }.forEach { (v, label) ->
                         FilterChip(selected = mic == v, onClick = { mic = v; Settings.setMic(ctx, v) },
                             label = { Text(label) })
                     }

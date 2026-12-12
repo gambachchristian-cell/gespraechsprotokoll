@@ -11,15 +11,28 @@ import java.io.File
 import java.io.RandomAccessFile
 import kotlin.math.abs
 
+/** Aufnahmearten des Handys (Index wird in den Einstellungen gespeichert). */
+object Mic {
+    val names = listOf("Standard", "Sprache", "Rauschfilter", "Kamera", "Unbearbeitet", "Telefonie")
+    fun source(v: Int) = when (v) {
+        0 -> MediaRecorder.AudioSource.MIC
+        3 -> MediaRecorder.AudioSource.CAMCORDER
+        4 -> MediaRecorder.AudioSource.UNPROCESSED
+        5 -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        else -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+    }
+}
+
 /** Schnelltest: kurz aufnehmen, sofort transkribieren (mit den aktuellen Einstellungen). */
 object SpeechTest {
     fun file(ctx: Context) = File(ctx.cacheDir, "test.wav")
 
     /** Blockierend (auf einem Hintergrund-Thread aufrufen). onLevel(Pegel 0..1, Sekunden). */
-    fun record(ctx: Context, maxSec: Int, stop: () -> Boolean, onLevel: (Float, Float) -> Unit) {
-        val mode = Settings.mic(ctx)
+    fun record(ctx: Context, maxSec: Int, stop: () -> Boolean, variant: Int = Settings.mic(ctx),
+               out: File = file(ctx), onLevel: (Float, Float) -> Unit) {
+        val mode = variant
         val gain = Settings.gain(ctx)
-        val source = if (mode == 0) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+        val source = Mic.source(mode)
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = ShortArray(maxOf(minBuf / 2, 4000))
         val ar = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
@@ -30,7 +43,7 @@ object SpeechTest {
             if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(ar.audioSessionId)?.let { fx += it }
             if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(ar.audioSessionId)?.let { fx += it }
         }
-        val f = file(ctx)
+        val f = out
         RandomAccessFile(f, "rw").use { raf ->
             raf.setLength(0)
             raf.write(ByteArray(44))
