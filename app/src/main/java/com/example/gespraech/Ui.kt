@@ -270,6 +270,18 @@ private fun StatusCard(models: ModelState, engine: String, onTest: () -> Unit) {
     }
 }
 
+@Composable
+private fun GainControl() {
+    val ctx = LocalContext.current
+    var g by remember { mutableStateOf(Settings.gain(ctx)) }
+    Column {
+        Text("Mikrofon-Pegel: ${String.format(Locale.GERMANY, "%.1f", g)}× (1,0 = unverändert)",
+            style = MaterialTheme.typography.labelLarge)
+        Slider(value = g, onValueChange = { g = it }, onValueChangeFinished = { Settings.setGain(ctx, g) },
+            valueRange = 0.5f..6f)
+    }
+}
+
 private sealed interface TestState {
     data object Idle : TestState
     data class Rec(val secs: Float) : TestState
@@ -357,6 +369,7 @@ private fun SpeechTestDialog(onDismiss: () -> Unit) {
                     }
                     is TestState.Err -> Text("Fehler: ${s.msg}", color = MaterialTheme.colorScheme.error)
                 }
+                if (st !is TestState.Rec && st != TestState.Busy) GainControl()
             }
         },
         confirmButton = {
@@ -429,6 +442,7 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
                             label = { Text(label) })
                     }
                 }
+                GainControl()
                 Text(if (engine == Settings.PARAKEET) "Sprache (nur Whisper, Parakeet erkennt sie selbst)" else "Sprache",
                     style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -18,6 +18,7 @@ object SpeechTest {
     /** Blockierend (auf einem Hintergrund-Thread aufrufen). onLevel(Pegel 0..1, Sekunden). */
     fun record(ctx: Context, maxSec: Int, stop: () -> Boolean, onLevel: (Float, Float) -> Unit) {
         val mode = Settings.mic(ctx)
+        val gain = Settings.gain(ctx)
         val source = if (mode == 0) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val buf = ShortArray(maxOf(minBuf / 2, 4000))
@@ -43,7 +44,7 @@ object SpeechTest {
                     if (n == 0) continue
                     var peak = 0
                     for (i in 0 until n) {
-                        val s = buf[i].toInt()
+                        val s = if (gain == 1f) buf[i].toInt() else (buf[i] * gain).toInt().coerceIn(-32768, 32767)
                         bytes[2 * i] = (s and 0xff).toByte()
                         bytes[2 * i + 1] = (s shr 8).toByte()
                         peak = maxOf(peak, abs(s))

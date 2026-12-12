@@ -126,6 +126,7 @@ class RecordingService : Service() {
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val buf = ShortArray(maxOf(minBuf / 2, 8000))
             val mode = Settings.mic(this)
+            val gain = Settings.gain(this)
             val source = if (mode == 0) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
             val ar = AudioRecord(source, SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, buf.size * 4)
@@ -153,7 +154,7 @@ class RecordingService : Service() {
                         }
                         var peak = 0
                         for (i in 0 until n) {
-                            val s = buf[i].toInt()
+                            val s = if (gain == 1f) buf[i].toInt() else (buf[i] * gain).toInt().coerceIn(-32768, 32767)
                             bytes[2 * i] = (s and 0xff).toByte()
                             bytes[2 * i + 1] = (s shr 8).toByte()
                             peak = maxOf(peak, abs(s))

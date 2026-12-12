@@ -165,6 +165,9 @@ object Settings {
     /** Mikrofon: 0 = Standard, 1 = Spracherkennungs-Quelle, 2 = Spracherkennung + Rauschfilter/Pegelautomatik */
     fun mic(ctx: Context) = p(ctx).getInt("mic", 1)
     fun setMic(ctx: Context, v: Int) = p(ctx).edit().putInt("mic", v).apply()
+    /** Eigene Mikrofon-Verstärkung (1.0 = unverändert) */
+    fun gain(ctx: Context) = p(ctx).getFloat("gain", 1f)
+    fun setGain(ctx: Context, v: Float) = p(ctx).edit().putFloat("gain", v).apply()
     /** -1 = automatisch */
     fun speakers(ctx: Context) = p(ctx).getInt("speakers", -1)
     fun setSpeakers(ctx: Context, v: Int) = p(ctx).edit().putInt("speakers", v).apply()
