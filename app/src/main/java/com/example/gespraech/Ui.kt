@@ -57,6 +57,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -96,12 +104,15 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     var engine by remember { mutableStateOf(Settings.engine(ctx)) }
     var toDelete by remember { mutableStateOf<Recording?>(null) }
     var update by remember { mutableStateOf(false) }
+    var showTest by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { update = Updater.newerAvailable() }
     val history = remember { mutableStateListOf<Float>() }
     LaunchedEffect(svc.level, svc.recordingId) {
         if (svc.recordingId == null) history.clear()
         else { history.add(svc.level); if (history.size > 48) history.removeAt(0) }
     }
+
+    if (showTest) SpeechTestDialog { showTest = false }
 
     toDelete?.let { r ->
         AlertDialog(
@@ -148,7 +159,7 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                     }
                 }
             }
-            item { StatusCard(models, engine) }
+            item { StatusCard(models, engine) { showTest = true } }
             item { ModelCard(models, engine) }
             item {
                 SettingsCard(engine) {
@@ -237,7 +248,7 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
 }
 
 @Composable
-private fun StatusCard(models: ModelState, engine: String) {
+private fun StatusCard(models: ModelState, engine: String, onTest: () -> Unit) {
     val name = if (engine == Settings.PARAKEET) "Parakeet (genau)" else "Whisper (klein)"
     val (mark, color, text) = when (models) {
         ModelState.Ready -> Triple("✓", Color(0xFF22A06B), "Erkennung bereit: $name")
@@ -253,8 +264,111 @@ private fun StatusCard(models: ModelState, engine: String) {
                 Text("Version ${BuildConfig.COMMIT.take(7)}", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            OutlinedButton(onClick = onTest, enabled = models is ModelState.Ready,
+                contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Testen") }
         }
     }
+}
+
+private sealed interface TestState {
+    data object Idle : TestState
+    data class Rec(val secs: Float) : TestState
+    data object Busy : TestState
+    data class Done(val text: String, val rms: Float, val peak: Float, val secs: Float, val ms: Long) : TestState
+    data class Err(val msg: String) : TestState
+}
+
+@Composable
+private fun SpeechTestDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var st by remember { mutableStateOf<TestState>(TestState.Idle) }
+    val levels = remember { mutableStateListOf<Float>() }
+    val stopFlag = remember { AtomicBoolean(false) }
+    val player = remember { MediaPlayer() }
+    DisposableEffect(Unit) { onDispose { stopFlag.set(true); runCatching { player.release() } } }
+
+    fun start() {
+        levels.clear(); stopFlag.set(false); st = TestState.Rec(0f)
+        scope.launch(Dispatchers.IO) {
+            try {
+                SpeechTest.record(ctx, 12, { stopFlag.get() }) { lvl, secs ->
+                    levels.add(lvl); if (levels.size > 48) levels.removeAt(0)
+                    st = TestState.Rec(secs)
+                }
+                st = TestState.Busy
+                val t0 = System.nanoTime()
+                val samples = Wav.readFloats(SpeechTest.file(ctx))
+                val text = Pipeline(ctx).transcribeOnce(samples)
+                var sum = 0.0; var peak = 0f
+                for (v in samples) { sum += v * v; peak = maxOf(peak, kotlin.math.abs(v)) }
+                val rms = if (samples.isEmpty()) 0f else kotlin.math.sqrt(sum / samples.size).toFloat()
+                st = TestState.Done(text, rms, peak, samples.size / SAMPLE_RATE.toFloat(), (System.nanoTime() - t0) / 1_000_000)
+            } catch (t: Throwable) {
+                st = TestState.Err(t.message ?: t.javaClass.simpleName)
+            }
+        }
+    }
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) start() }
+    fun begin() {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
+        else perm.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    fun play() = runCatching {
+        player.reset(); player.setDataSource(SpeechTest.file(ctx).path); player.prepare(); player.start()
+    }
+
+    val micName = listOf("Standard", "Sprache", "Rauschfilter").getOrElse(Settings.mic(ctx)) { "?" }
+    val engineName = if (Settings.engine(ctx) == Settings.PARAKEET) "Parakeet" else "Whisper"
+
+    AlertDialog(
+        onDismissRequest = { stopFlag.set(true); onDismiss() },
+        title = { Text("Spracherkennung testen") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Erkennung: $engineName · Mikrofon: $micName", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when (val s = st) {
+                    TestState.Idle -> Text("Sprich einen oder zwei Sätze (bis 12 Sekunden) und tippe dann auf „Stopp“. " +
+                        "Die App zeigt sofort, was sie versteht.")
+                    is TestState.Rec -> {
+                        Waveform(levels, MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth().height(48.dp))
+                        Text("● Aufnahme … ${fmt(s.secs)}")
+                    }
+                    TestState.Busy -> {
+                        Text("Erkenne …")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    is TestState.Done -> {
+                        Card(Modifier.fillMaxWidth()) {
+                            Text(if (s.text.isBlank()) "(nichts erkannt)" else s.text,
+                                modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyLarge)
+                        }
+                        val verdict = when {
+                            s.peak > 0.98f -> "⚠ Übersteuert – etwas weiter weg sprechen"
+                            s.rms < 0.01f -> "⚠ Sehr leise – näher ans Mikrofon"
+                            s.rms < 0.02f -> "Eher leise – ruhig etwas näher ran"
+                            else -> "✓ Pegel in Ordnung"
+                        }
+                        Text(verdict)
+                        Text("Dauer ${fmt(s.secs)} · Erkennung ${s.ms} ms · Pegel ${(s.rms * 100).toInt()} %",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { play() }) { Text("▶ Aufnahme anhören") }
+                    }
+                    is TestState.Err -> Text("Fehler: ${s.msg}", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            when (st) {
+                TestState.Idle, is TestState.Done, is TestState.Err ->
+                    TextButton(onClick = { begin() }) { Text(if (st == TestState.Idle) "Aufnehmen" else "Nochmal") }
+                is TestState.Rec -> TextButton(onClick = { stopFlag.set(true) }) { Text("■ Stopp") }
+                TestState.Busy -> {}
+            }
+        },
+        dismissButton = { TextButton(onClick = { stopFlag.set(true); onDismiss() }) { Text("Schließen") } },
+    )
 }
 
 @Composable

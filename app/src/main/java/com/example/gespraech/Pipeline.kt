@@ -61,31 +61,7 @@ class Pipeline(private val ctx: Context) {
         refine(turns, samples)
 
         // 2) Was wird gesagt?
-        val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
-            // Parakeet nutzt 128 Mel-Bänder, Whisper small 80
-            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE,
-                featureDim = if (Settings.engine(ctx) == Settings.PARAKEET) 128 else 80),
-            modelConfig = if (Settings.engine(ctx) == Settings.PARAKEET) OfflineModelConfig(
-                transducer = OfflineTransducerModelConfig(
-                    encoder = ModelManager.path("parakeet-encoder.onnx"),
-                    decoder = ModelManager.path("parakeet-decoder.onnx"),
-                    joiner = ModelManager.path("parakeet-joiner.onnx"),
-                ),
-                tokens = ModelManager.path("parakeet-tokens.txt"),
-                numThreads = 4,
-                modelType = "nemo_transducer",
-            ) else OfflineModelConfig(
-                whisper = OfflineWhisperModelConfig(
-                    encoder = ModelManager.path("whisper-encoder.onnx"),
-                    decoder = ModelManager.path("whisper-decoder.onnx"),
-                    language = Settings.language(ctx),
-                    task = "transcribe",
-                ),
-                tokens = ModelManager.path("whisper-tokens.txt"),
-                numThreads = 4,
-                modelType = "whisper",
-            ),
-        ))
+        val recognizer = newRecognizer()
 
         val result = mutableListOf<Segment>()
         val order = LinkedHashMap<Int, Int>() // Sprecher-ID -> Nummer nach erstem Auftreten
@@ -122,6 +98,50 @@ class Pipeline(private val ctx: Context) {
             recognizer.release()
         }
         return result
+    }
+
+    private fun newRecognizer(): OfflineRecognizer =
+        OfflineRecognizer(config = OfflineRecognizerConfig(
+            // Parakeet nutzt 128 Mel-Bänder, Whisper small 80
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE,
+                featureDim = if (Settings.engine(ctx) == Settings.PARAKEET) 128 else 80),
+            modelConfig = if (Settings.engine(ctx) == Settings.PARAKEET) OfflineModelConfig(
+                transducer = OfflineTransducerModelConfig(
+                    encoder = ModelManager.path("parakeet-encoder.onnx"),
+                    decoder = ModelManager.path("parakeet-decoder.onnx"),
+                    joiner = ModelManager.path("parakeet-joiner.onnx"),
+                ),
+                tokens = ModelManager.path("parakeet-tokens.txt"),
+                numThreads = 4,
+                modelType = "nemo_transducer",
+            ) else OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = ModelManager.path("whisper-encoder.onnx"),
+                    decoder = ModelManager.path("whisper-decoder.onnx"),
+                    language = Settings.language(ctx),
+                    task = "transcribe",
+                ),
+                tokens = ModelManager.path("whisper-tokens.txt"),
+                numThreads = 4,
+                modelType = "whisper",
+            ),
+        ))
+
+    /** Für den Schnelltest: ein Stück Audio ohne Sprechererkennung transkribieren. */
+    fun transcribeOnce(samples: FloatArray): String {
+        check(ModelManager.isReady(Settings.engine(ctx))) { "Modelle fehlen – bitte zuerst herunterladen" }
+        val audio = prepare(samples, 0, samples.size) ?: return ""
+        val r = newRecognizer()
+        try {
+            val st = r.createStream()
+            st.acceptWaveform(audio, SAMPLE_RATE)
+            r.decode(st)
+            val t = r.getResult(st).text.trim()
+            st.release()
+            return t
+        } finally {
+            r.release()
+        }
     }
 
     /**
