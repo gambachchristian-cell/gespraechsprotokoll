@@ -30,3 +30,9 @@ die Auswertung dauert je nach Handy grob 0,5–2× der Aufnahmedauer.
 - Ganze Aufnahme wird für die Auswertung in den Speicher geladen (`largeHeap`); sehr lange Aufnahmen (> 1–2 h) sind riskant.
 - Whisper „base“ statt „small“ (`ModelManager.WHISPER`) → schneller, kleiner, ungenauer.
 - **Recht:** Gespräche nur mit Einwilligung aller Beteiligten aufnehmen (in DE: § 201 StGB).
+
+## Danksagung
+
+Der Resampler (gefensterter Sinc-Tiefpass + lineare Interpolation) und die Idee, lange Audiostücke an der
+leisesten Stelle statt hart zu trennen, stammen aus dem MIT-lizenzierten Projekt
+[notune/android_transcribe_app](https://github.com/notune/android_transcribe_app) (© 2025 Noah Mühl).

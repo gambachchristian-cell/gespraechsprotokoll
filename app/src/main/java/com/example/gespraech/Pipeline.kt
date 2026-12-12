@@ -66,38 +66,116 @@ class Pipeline(private val ctx: Context) {
         val result = mutableListOf<Segment>()
         val order = LinkedHashMap<Int, Int>() // Sprecher-ID -> Nummer nach erstem Auftreten
         try {
-            val chunk = 28 * SAMPLE_RATE // Whisper verarbeitet max. 30 s am Stück
-            turns.forEachIndexed { idx, t ->
-                progress("Transkribiere ${idx + 1} / ${turns.size} …")
-                val from = (t.start * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
-                val to = (t.end * SAMPLE_RATE).toInt().coerceIn(from, samples.size)
-                if (to - from < SAMPLE_RATE * 0.4) return@forEachIndexed
-
-                val parts = mutableListOf<String>()
-                var pos = from
-                while (pos < to) {
-                    val end = minOf(pos + chunk, to)
-                    val audio = prepare(samples, pos, end)
-                    if (audio != null) {
-                        val stream = recognizer.createStream()
-                        stream.acceptWaveform(audio, SAMPLE_RATE)
-                        recognizer.decode(stream)
-                        val txt = recognizer.getResult(stream).text.trim()
-                        stream.release()
-                        if (!isJunk(txt)) parts += txt
+            val windows = buildWindows(turns)
+            windows.forEachIndexed { idx, w ->
+                progress("Transkribiere ${idx + 1} / ${windows.size} …")
+                val toks = transcribeWindow(recognizer, samples, w.first, w.second, turns)
+                // Wörter nach Sprecher gruppieren (Zeitstempel des Wortes -> Sprecher-Abschnitt)
+                var curSpk = Int.MIN_VALUE
+                var curStart = 0f
+                var lastT = 0f
+                val buf = StringBuilder()
+                fun flush(endT: Float) {
+                    val text = buf.toString().trim()
+                    if (text.isNotBlank() && curSpk != Int.MIN_VALUE) {
+                        val n = order.getOrPut(curSpk) { order.size }
+                        result += Segment(curStart, maxOf(endT, curStart + 0.3f), n, text)
                     }
-                    pos = end
+                    buf.setLength(0)
                 }
-                val text = parts.filter { it.isNotBlank() }.joinToString(" ")
-                if (text.isNotBlank()) {
-                    val n = order.getOrPut(t.speaker) { order.size }
-                    result += Segment(t.start, t.end, n, text)
+                for (tk in toks) {
+                    val spk = speakerAt(turns, tk.t)
+                    if (spk != curSpk) {
+                        flush(tk.t)
+                        curSpk = spk; curStart = tk.t
+                    }
+                    buf.append(tk.piece.replace('\u2581', ' '))
+                    lastT = tk.t
                 }
+                flush(lastT + 0.4f)
             }
         } finally {
             recognizer.release()
         }
         return result
+    }
+
+    private class Tok(val t: Float, val piece: String)
+
+    /** Fasst aufeinanderfolgende Sprecher-Abschnitte zu langen Fenstern zusammen (mehr Kontext für die Erkennung). */
+    private fun buildWindows(turns: List<Turn>): List<Pair<Float, Float>> {
+        val maxWin = 25f
+        val out = mutableListOf<Pair<Float, Float>>()
+        for (t in turns.sortedBy { it.start }) {
+            val w = out.lastOrNull()
+            if (w != null && t.start - w.second < 2f && max(w.second, t.end) - w.first <= maxWin) {
+                out[out.size - 1] = w.first to max(w.second, t.end)
+            } else {
+                out += t.start to t.end
+            }
+        }
+        return out.filter { it.second - it.first >= 0.4f }
+    }
+
+    /** Sprecher, in dessen Abschnitt die Zeit t fällt (bei Überlappung der spätere Beginn, sonst der nächste). */
+    private fun speakerAt(turns: List<Turn>, t: Float): Int {
+        var best = turns.first()
+        var bestD = Float.MAX_VALUE
+        for (turn in turns) {
+            val d = when { t < turn.start -> turn.start - t; t > turn.end -> t - turn.end; else -> 0f }
+            if (d < bestD || (d == bestD && d == 0f && turn.start > best.start)) { best = turn; bestD = d }
+        }
+        return best.speaker
+    }
+
+    /** Transkribiert [from, to] (Sekunden), bei Bedarf in Stücken, geschnitten an den leisesten Stellen. */
+    private fun transcribeWindow(rec: OfflineRecognizer, samples: FloatArray, fromSec: Float, toSec: Float,
+                                 turns: List<Turn>): List<Tok> {
+        val from = (fromSec * SAMPLE_RATE).toInt().coerceIn(0, samples.size)
+        val to = (toSec * SAMPLE_RATE).toInt().coerceIn(from, samples.size)
+        val chunk = 28 * SAMPLE_RATE // Modelle verarbeiten nur begrenzt lange Stücke am Stück
+        val out = mutableListOf<Tok>()
+        var pos = from
+        while (pos < to) {
+            val end = if (to - pos > chunk) quietSplit(samples, pos + chunk - 6 * SAMPLE_RATE, pos + chunk) else to
+            val p = prepare(samples, pos, end)
+            if (p != null) {
+                val st = rec.createStream()
+                st.acceptWaveform(p.audio, SAMPLE_RATE)
+                rec.decode(st)
+                val r = rec.getResult(st)
+                st.release()
+                if (!isJunk(r.text.trim())) {
+                    val offset = p.startSample / SAMPLE_RATE.toFloat()
+                    if (r.tokens.isNotEmpty() && r.timestamps.size == r.tokens.size) {
+                        for (i in r.tokens.indices) out += Tok(offset + r.timestamps[i], r.tokens[i])
+                    } else if (r.text.isNotBlank()) {
+                        // keine Wort-Zeitstempel (z. B. Whisper): ganzen Text in der Mitte des Stücks verorten
+                        out += Tok((pos + end) / 2f / SAMPLE_RATE, " " + r.text.trim())
+                    }
+                }
+            }
+            pos = end
+        }
+        return out
+    }
+
+    /** Mitte des leisesten 100-ms-Fensters in [from, to]: natürliche Schnittstelle statt hartem Schnitt. */
+    private fun quietSplit(samples: FloatArray, from: Int, to: Int): Int {
+        val win = SAMPLE_RATE / 10
+        val lo = max(from, 0)
+        val hi = min(to, samples.size)
+        if (lo + win > hi) return hi
+        var best = hi
+        var bestE = Float.MAX_VALUE
+        var i = lo
+        while (i + win <= hi) {
+            var e = 0f
+            for (j in i until i + win) e += samples[j] * samples[j]
+            if (e < bestE) { bestE = e; best = i + win / 2 }
+            i += win / 2
+        }
+        return best
     }
 
     private fun newRecognizer(): OfflineRecognizer =
@@ -130,7 +208,7 @@ class Pipeline(private val ctx: Context) {
     /** Für den Schnelltest: ein Stück Audio ohne Sprechererkennung transkribieren. */
     fun transcribeOnce(samples: FloatArray): String {
         check(ModelManager.isReady(Settings.engine(ctx))) { "Modelle fehlen – bitte zuerst herunterladen" }
-        val audio = prepare(samples, 0, samples.size) ?: return ""
+        val audio = (prepare(samples, 0, samples.size) ?: return "").audio
         val r = newRecognizer()
         try {
             val st = r.createStream()
@@ -180,7 +258,9 @@ class Pipeline(private val ctx: Context) {
     }
 
     /** Ausschnitt + Rand, auf brauchbare Lautstärke gebracht; null = (fast) Stille. */
-    private fun prepare(samples: FloatArray, from: Int, to: Int): FloatArray? {
+    private class Prepared(val audio: FloatArray, val startSample: Int)
+
+    private fun prepare(samples: FloatArray, from: Int, to: Int): Prepared? {
         val pad = (0.35f * SAMPLE_RATE).toInt()
         val a = max(0, from - pad)
         val b = min(samples.size, to + pad)
@@ -192,7 +272,7 @@ class Pipeline(private val ctx: Context) {
         if (rms < 0.003f) return null // Stille/Rauschen -> das Modell würde Text erfinden
         // leise Aufnahmen anheben, aber nie übersteuern (Verzerrung verschlechtert die Erkennung)
         val gain = min(0.08f / rms, 0.95f / max(peak, 1e-4f)).coerceIn(1f, 30f)
-        return FloatArray(b - a) { samples[a + it] * gain }
+        return Prepared(FloatArray(b - a) { samples[a + it] * gain }, a)
     }
 
     /** Typische Whisper-Halluzinationen (Untertitel-Floskeln, endlose Wiederholungen). */

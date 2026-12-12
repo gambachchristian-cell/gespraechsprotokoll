@@ -18,6 +18,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Importiert beliebige Audiodateien (m4a, mp3, ogg/opus, wav …) und wandelt sie in 16-kHz-Mono-WAV um. */
 object AudioImport {
@@ -58,19 +61,51 @@ object AudioImport {
         }
     }.getOrNull()
 
-    /** Mittelt Eingangs-Samples auf 16 kHz herunter (einfacher Tiefpass durch Mittelwertbildung). */
-    private class Resampler(inRate: Int, private val sink: (Short) -> Unit) {
-        private val step = inRate / SAMPLE_RATE.toDouble()
-        private var next = step
-        private var pos = 0.0
-        private var sum = 0.0
-        private var cnt = 0
-        fun push(x: Float) {
-            sum += x; cnt++; pos += 1.0
-            if (pos >= next) {
-                sink((sum / cnt).toInt().coerceIn(-32768, 32767).toShort())
-                sum = 0.0; cnt = 0; next += step
+    /**
+     * Streaming-Resampler: gefensterter Sinc-Tiefpass (gegen Aliasing beim Herunterrechnen von 44,1/48 kHz)
+     * plus lineare Interpolation. Ideen aus dem MIT-lizenzierten Projekt notune/android_transcribe_app.
+     */
+    private class Resampler(from: Int, private val sink: (Short) -> Unit) {
+        private val nTaps = 31
+        private val step = from / SAMPLE_RATE.toDouble()
+        private val taps: FloatArray? = if (from > SAMPLE_RATE) {
+            val fc = 0.45 * SAMPLE_RATE / from
+            val t = FloatArray(nTaps)
+            var sum = 0.0
+            val mid = nTaps / 2
+            for (i in 0 until nTaps) {
+                val n = i - mid
+                val sinc = if (n == 0) 2 * fc else sin(2 * PI * fc * n) / (PI * n)
+                val w = 0.54 - 0.46 * cos(2 * PI * i / (nTaps - 1))
+                t[i] = (sinc * w).toFloat()
+                sum += t[i]
             }
+            for (i in 0 until nTaps) t[i] = (t[i] / sum).toFloat()
+            t
+        } else null
+        private val hist = FloatArray(nTaps)
+        private var pos = 0
+        private var t = 0.0
+        private var prev = 0f
+        private var have = false
+
+        fun push(x: Float) {
+            var y = x
+            if (taps != null) {
+                hist[pos] = x
+                pos = (pos + 1) % nTaps
+                var acc = 0f
+                for (i in 0 until nTaps) acc += taps[i] * hist[(pos + i) % nTaps]
+                y = acc
+            }
+            if (!have) { prev = y; have = true; return }
+            while (t < 1.0) {
+                val v = prev + (y - prev) * t.toFloat()
+                sink(v.toInt().coerceIn(-32768, 32767).toShort())
+                t += step
+            }
+            t -= 1.0
+            prev = y
         }
     }
 
