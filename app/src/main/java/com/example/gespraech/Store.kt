@@ -134,19 +134,22 @@ object Wav {
     fun readFloats(file: File): FloatArray {
         val n = ((file.length() - 44) / 2).toInt().coerceAtLeast(0)
         val out = FloatArray(n)
-        file.inputStream().buffered(1 shl 16).use { ins ->
-            ins.skip(44)
-            val buf = ByteArray(1 shl 16)
-            var pos = 0
-            while (pos < n) {
-                val r = ins.read(buf, 0, minOf(buf.size, (n - pos) * 2))
-                if (r <= 0) break
-                var i = 0
-                while (i + 1 < r) {
-                    out[pos++] = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort() / 32768f
-                    i += 2
+        java.io.DataInputStream(file.inputStream().buffered(1 shl 16)).use { ins ->
+            try {
+                ins.readFully(ByteArray(44)) // WAV-Header
+                val buf = ByteArray(1 shl 16)
+                var pos = 0
+                while (pos < n) {
+                    // immer eine gerade Byteanzahl lesen, sonst verrutschen die 16-Bit-Samples
+                    val want = minOf(buf.size / 2, n - pos) * 2
+                    ins.readFully(buf, 0, want)
+                    var i = 0
+                    while (i < want) {
+                        out[pos++] = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort() / 32768f
+                        i += 2
+                    }
                 }
-            }
+            } catch (_: java.io.EOFException) { /* Datei kürzer als erwartet */ }
         }
         return out
     }

@@ -62,7 +62,9 @@ class Pipeline(private val ctx: Context) {
 
         // 2) Was wird gesagt?
         val recognizer = OfflineRecognizer(config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+            // Parakeet nutzt 128 Mel-Bänder, Whisper small 80
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE,
+                featureDim = if (Settings.engine(ctx) == Settings.PARAKEET) 128 else 80),
             modelConfig = if (Settings.engine(ctx) == Settings.PARAKEET) OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(
                     encoder = ModelManager.path("parakeet-encoder.onnx"),
@@ -164,11 +166,13 @@ class Pipeline(private val ctx: Context) {
         val b = min(samples.size, to + pad)
         if (b - a < SAMPLE_RATE / 4) return null
         var sum = 0.0
-        for (i in a until b) sum += samples[i] * samples[i]
+        var peak = 0f
+        for (i in a until b) { sum += samples[i] * samples[i]; peak = max(peak, abs(samples[i])) }
         val rms = sqrt(sum / (b - a)).toFloat()
-        if (rms < 0.003f) return null // Stille/Rauschen -> Whisper würde Text erfinden
-        val gain = (0.08f / rms).coerceIn(1f, 30f)
-        return FloatArray(b - a) { (samples[a + it] * gain).coerceIn(-1f, 1f) }
+        if (rms < 0.003f) return null // Stille/Rauschen -> das Modell würde Text erfinden
+        // leise Aufnahmen anheben, aber nie übersteuern (Verzerrung verschlechtert die Erkennung)
+        val gain = min(0.08f / rms, 0.95f / max(peak, 1e-4f)).coerceIn(1f, 30f)
+        return FloatArray(b - a) { samples[a + it] * gain }
     }
 
     /** Typische Whisper-Halluzinationen (Untertitel-Floskeln, endlose Wiederholungen). */
