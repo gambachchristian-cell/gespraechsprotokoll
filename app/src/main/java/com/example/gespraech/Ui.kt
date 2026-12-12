@@ -105,6 +105,11 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
     var toDelete by remember { mutableStateOf<Recording?>(null) }
     var update by remember { mutableStateOf(false) }
     var showTest by remember { mutableStateOf(false) }
+    val importBusy by AudioImport.busy.collectAsState()
+    val importErr by AudioImport.error.collectAsState()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { AudioImport.start(ctx, it) }
+    }
     LaunchedEffect(Unit) { update = Updater.newerAvailable() }
     val history = remember { mutableStateListOf<Float>() }
     LaunchedEffect(svc.level, svc.recordingId) {
@@ -203,6 +208,31 @@ fun HomeScreen(onOpen: (String) -> Unit, onToggleRecord: () -> Unit) {
                         "(Heimliche Aufnahmen sind z. B. in Deutschland nach § 201 StGB strafbar).",
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+            importBusy?.let { msg ->
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(msg)
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                        }
+                    }
+                }
+            }
+            importErr?.let { e ->
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Import fehlgeschlagen: $e", color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { AudioImport.error.value = null }) { Text("OK") }
+                        }
+                    }
+                }
+            }
+            item {
+                OutlinedButton(onClick = { picker.launch(arrayOf("audio/*", "application/ogg")) }) {
+                    Text("⬆ Audio importieren")
+                }
             }
             if (items.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally,

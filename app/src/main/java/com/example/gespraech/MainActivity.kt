@@ -2,7 +2,9 @@ package com.example.gespraech
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -36,6 +38,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent { AppTheme { Root() } }
+        if (savedInstanceState == null) handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Audio aus anderen Apps (z. B. Samsung-Rekorder, WhatsApp) per „Teilen“ importieren. */
+    private fun handleShare(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND || i.type?.startsWith("audio/") != true) return
+        val uri = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else @Suppress("DEPRECATION") i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        uri?.let { AudioImport.start(this, it) }
     }
 }
 
