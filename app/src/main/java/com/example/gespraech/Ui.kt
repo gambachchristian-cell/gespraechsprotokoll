@@ -15,6 +15,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -28,6 +30,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -182,21 +187,43 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
     val rec = all.firstOrNull { it.id == id }
     if (rec == null) { onBack(); return }
 
-    val player = remember { MediaPlayer() }
-    DisposableEffect(Unit) { onDispose { player.release() } }
-    fun playFrom(sec: Float) {
-        runCatching {
-            player.reset()
-            player.setDataSource(Store.wav(id).path)
-            player.prepare()
-            player.seekTo((sec * 1000).toInt())
+    // --- Player mit Zeitleiste
+    val player = remember(id) {
+        MediaPlayer().apply { runCatching { setDataSource(Store.wav(id).path); prepare() } }
+    }
+    DisposableEffect(id) { onDispose { runCatching { player.release() } } }
+    var playing by remember { mutableStateOf(false) }
+    var posMs by remember { mutableStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    val totalMs = maxOf(1, (rec.durationSec * 1000).toInt())
+
+    LaunchedEffect(player) {
+        while (true) {
+            if (!dragging) {
+                posMs = runCatching { player.currentPosition }.getOrDefault(0)
+                playing = runCatching { player.isPlaying }.getOrDefault(false)
+            }
+            delay(150)
+        }
+    }
+    fun seek(ms: Int) { runCatching { player.seekTo(ms.coerceIn(0, totalMs)) }; posMs = ms.coerceIn(0, totalMs) }
+    fun togglePlay() = runCatching {
+        if (player.isPlaying) player.pause() else {
+            if (posMs >= totalMs - 300) seek(0)
             player.start()
         }
+    }
+
+    val cur = if (posMs > 0 || playing) rec.segments.indexOfLast { posMs / 1000f >= it.start } else -1
+    val listState = rememberLazyListState()
+    LaunchedEffect(cur, playing) {
+        if (playing && cur >= 0) listState.animateScrollToItem(cur + 1) // +1 = Kopf-Item
     }
 
     var renaming by remember { mutableStateOf<Int?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     val speakerIds = rec.segments.map { it.speaker }.distinct().sorted()
+    val words = rec.segments.sumOf { it.text.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
 
     fun exportText(): String = buildString {
         appendLine(rec.title); appendLine()
@@ -209,57 +236,85 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
             navigationIcon = { TextButton(onClick = onBack) { Text("‹ Zurück") } },
         )
     }) { pad ->
-        LazyColumn(
-            Modifier.padding(pad).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${fmt(rec.durationSec)} · ${statusLabel(rec.status)}")
-                    if (rec.status == Status.PROCESSING) {
-                        Text(svc.progress)
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+            // Feste Zeitleiste oben
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { togglePlay() }) { Text(if (playing) "❚❚" else "▶") }
+                        OutlinedButton(onClick = { seek(posMs - 10_000) }) { Text("−10 s") }
+                        OutlinedButton(onClick = { seek(posMs + 10_000) }) { Text("+10 s") }
                     }
-                    rec.error?.let { Text("Fehler: $it", color = MaterialTheme.colorScheme.error) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { playFrom(0f) }) { Text("▶ Abspielen") }
-                        OutlinedButton(onClick = { runCatching { player.pause() } }) { Text("❚❚") }
-                        if (rec.status == Status.DONE) OutlinedButton(onClick = {
-                            ctx.startActivity(Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, exportText()), "Transkript teilen"))
-                        }) { Text("Teilen") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (rec.status == Status.QUEUED || rec.status == Status.ERROR || rec.status == Status.DONE) {
-                            OutlinedButton(onClick = { RecordingService.process(ctx, id) }) {
-                                Text(if (rec.status == Status.DONE) "Neu auswerten" else "Verarbeiten")
-                            }
-                        }
-                        TextButton(onClick = { confirmDelete = true }) { Text("Löschen") }
-                    }
-                    if (speakerIds.isNotEmpty()) {
-                        Text("Sprecher (zum Umbenennen antippen)", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            speakerIds.forEach { sp ->
-                                AssistChip(onClick = { renaming = sp }, label = { Text(rec.speakerName(sp)) })
-                            }
+                    Slider(
+                        value = posMs.toFloat().coerceIn(0f, totalMs.toFloat()),
+                        onValueChange = { dragging = true; posMs = it.toInt() },
+                        onValueChangeFinished = { seek(posMs); dragging = false },
+                        valueRange = 0f..totalMs.toFloat(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("${fmt(posMs / 1000f)} / ${fmt(rec.durationSec)}", style = MaterialTheme.typography.bodySmall)
+                        if (rec.status == Status.DONE) {
+                            Text("$words Wörter · ${rec.segments.size} Abschnitte", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
-            itemsIndexed(rec.segments) { _, seg ->
-                Card(Modifier.fillMaxWidth().clickable { playFrom(seg.start) }) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            "${rec.speakerName(seg.speaker)} · ${fmt(seg.start)}",
-                            color = speakerColors[seg.speaker % speakerColors.size],
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Text(seg.text, modifier = Modifier.padding(top = 2.dp))
+
+            LazyColumn(
+                Modifier.weight(1f),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(statusLabel(rec.status))
+                        if (rec.status == Status.PROCESSING) {
+                            Text(svc.progress)
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        rec.error?.let { Text("Fehler: $it", color = MaterialTheme.colorScheme.error) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (rec.status == Status.DONE) OutlinedButton(onClick = {
+                                ctx.startActivity(Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).setType("text/plain")
+                                        .putExtra(Intent.EXTRA_TEXT, exportText()), "Transkript teilen"))
+                            }) { Text("Teilen") }
+                            if (rec.status == Status.QUEUED || rec.status == Status.ERROR || rec.status == Status.DONE) {
+                                OutlinedButton(onClick = { RecordingService.process(ctx, id) }) {
+                                    Text(if (rec.status == Status.DONE) "Neu auswerten" else "Verarbeiten")
+                                }
+                            }
+                            TextButton(onClick = { confirmDelete = true }) { Text("Löschen") }
+                        }
+                        if (speakerIds.isNotEmpty()) {
+                            Text("Sprecher (zum Umbenennen antippen)", style = MaterialTheme.typography.labelLarge)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                speakerIds.forEach { sp ->
+                                    AssistChip(onClick = { renaming = sp }, label = { Text(rec.speakerName(sp)) })
+                                }
+                            }
+                        }
                     }
                 }
+                itemsIndexed(rec.segments) { i, seg ->
+                    Card(
+                        Modifier.fillMaxWidth().clickable { seek((seg.start * 1000).toInt()); runCatching { player.start() } },
+                        colors = if (i == cur) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        else CardDefaults.cardColors(),
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "${rec.speakerName(seg.speaker)} · ${fmt(seg.start)}",
+                                color = speakerColors[seg.speaker % speakerColors.size],
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(seg.text, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
+                }
+                item { androidx.compose.foundation.layout.Spacer(Modifier.padding(16.dp)) }
             }
         }
     }

@@ -13,6 +13,10 @@ import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Offline-Pipeline:  WAV  ->  Sprecherwechsel (Diarisierung)  ->  Whisper pro Abschnitt.
@@ -82,11 +86,15 @@ class Pipeline(private val ctx: Context) {
                 var pos = from
                 while (pos < to) {
                     val end = minOf(pos + chunk, to)
-                    val stream = recognizer.createStream()
-                    stream.acceptWaveform(samples.copyOfRange(pos, end), SAMPLE_RATE)
-                    recognizer.decode(stream)
-                    parts += recognizer.getResult(stream).text.trim()
-                    stream.release()
+                    val audio = prepare(samples, pos, end)
+                    if (audio != null) {
+                        val stream = recognizer.createStream()
+                        stream.acceptWaveform(audio, SAMPLE_RATE)
+                        recognizer.decode(stream)
+                        val txt = recognizer.getResult(stream).text.trim()
+                        stream.release()
+                        if (!isJunk(txt)) parts += txt
+                    }
                     pos = end
                 }
                 val text = parts.filter { it.isNotBlank() }.joinToString(" ")
@@ -99,5 +107,30 @@ class Pipeline(private val ctx: Context) {
             recognizer.release()
         }
         return result
+    }
+
+    /** Ausschnitt + 0,25 s Rand, auf brauchbare Lautstärke gebracht; null = (fast) Stille. */
+    private fun prepare(samples: FloatArray, from: Int, to: Int): FloatArray? {
+        val pad = (0.25f * SAMPLE_RATE).toInt()
+        val a = max(0, from - pad)
+        val b = min(samples.size, to + pad)
+        if (b - a < SAMPLE_RATE / 4) return null
+        var sum = 0.0
+        for (i in a until b) sum += samples[i] * samples[i]
+        val rms = sqrt(sum / (b - a)).toFloat()
+        if (rms < 0.003f) return null // Stille/Rauschen -> Whisper würde Text erfinden
+        val gain = (0.08f / rms).coerceIn(1f, 30f)
+        return FloatArray(b - a) { (samples[a + it] * gain).coerceIn(-1f, 1f) }
+    }
+
+    /** Typische Whisper-Halluzinationen (Untertitel-Floskeln, endlose Wiederholungen). */
+    private fun isJunk(text: String): Boolean {
+        if (text.isBlank()) return true
+        val l = text.lowercase()
+        val bad = listOf("untertitel", "amara.org", "fürs zuschauen", "für das zuschauen",
+            "thanks for watching", "subtitles by", "www.")
+        if (bad.any { l.contains(it) }) return true
+        val w = l.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return w.size >= 6 && w.toSet().size.toFloat() / w.size < 0.3f
     }
 }
