@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 REPO=k2-fsa/sherpa-onnx
 VER="${1:-}"
 if [ -z "$VER" ]; then
-  VER=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep -m1 '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/')
+  VER=$(git ls-remote --tags --refs "https://github.com/$REPO" 'refs/tags/v[0-9]*' \
+        | sed -E 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
 fi
 echo "sherpa-onnx Version: $VER"
 BASE="https://github.com/$REPO/releases/download/v$VER"
