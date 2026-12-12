@@ -259,6 +259,7 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
         }
     }
 
+    var query by remember { mutableStateOf("") }
     val cur = if (posMs > 0 || playing) rec.segments.indexOfLast { posMs / 1000f >= it.start } else -1
     val listState = rememberLazyListState()
     LaunchedEffect(cur, playing) {
@@ -267,7 +268,6 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
 
     var renaming by remember { mutableStateOf<Int?>(null) }
     var editing by remember { mutableStateOf<Int?>(null) }
-    var query by remember { mutableStateOf("") }
     val q = query.trim()
     val shown = remember(rec.segments, q) {
         rec.segments.withIndex().filter { q.isEmpty() || it.value.text.contains(q, ignoreCase = true) }
