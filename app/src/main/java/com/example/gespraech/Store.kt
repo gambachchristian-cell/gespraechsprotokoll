@@ -159,6 +159,9 @@ object Settings {
     /** Erkennungsmodell: "parakeet" (genauer) oder "whisper" (kleiner) */
     fun engine(ctx: Context) = p(ctx).getString("engine", PARAKEET) ?: PARAKEET
     fun setEngine(ctx: Context, v: String) = p(ctx).edit().putString("engine", v).apply()
+    /** Mikrofon: 0 = Standard, 1 = Spracherkennungs-Quelle, 2 = Spracherkennung + Rauschfilter/Pegelautomatik */
+    fun mic(ctx: Context) = p(ctx).getInt("mic", 1)
+    fun setMic(ctx: Context, v: Int) = p(ctx).edit().putInt("mic", v).apply()
     /** -1 = automatisch */
     fun speakers(ctx: Context) = p(ctx).getInt("speakers", -1)
     fun setSpeakers(ctx: Context, v: Int) = p(ctx).edit().putInt("speakers", v).apply()

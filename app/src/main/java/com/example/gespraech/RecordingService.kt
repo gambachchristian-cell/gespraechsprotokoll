@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -123,11 +125,18 @@ class RecordingService : Service() {
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val buf = ShortArray(maxOf(minBuf / 2, 8000))
-            val ar = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
+            val mode = Settings.mic(this)
+            val source = if (mode == 0) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_RECOGNITION
+            val ar = AudioRecord(source, SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, buf.size * 4)
             if (ar.state != AudioRecord.STATE_INITIALIZED) {
                 ar.release()
                 error("Mikrofon nicht verfügbar")
+            }
+            val fx = mutableListOf<android.media.audiofx.AudioEffect>()
+            if (mode == 2) {
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(ar.audioSessionId)?.let { fx += it }
+                if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(ar.audioSessionId)?.let { fx += it }
             }
             RandomAccessFile(file, "rw").use { raf ->
                 raf.write(ByteArray(44)) // Platzhalter für den WAV-Header
@@ -158,6 +167,7 @@ class RecordingService : Service() {
                     }
                 } finally {
                     ar.stop(); ar.release()
+                    fx.forEach { runCatching { it.release() } }
                 }
             }
         } catch (t: Throwable) {

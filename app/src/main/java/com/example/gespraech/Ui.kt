@@ -286,6 +286,7 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
     val ctx = LocalContext.current
     var speakers by remember { mutableStateOf(Settings.speakers(ctx)) }
     var lang by remember { mutableStateOf(Settings.language(ctx)) }
+    var mic by remember { mutableStateOf(Settings.mic(ctx)) }
     var open by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -304,6 +305,13 @@ private fun SettingsCard(engine: String, onEngine: (String) -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(-1 to "Auto", 2 to "2", 3 to "3", 4 to "4", 5 to "5").forEach { (v, label) ->
                         FilterChip(selected = speakers == v, onClick = { speakers = v; Settings.setSpeakers(ctx, v) },
+                            label = { Text(label) })
+                    }
+                }
+                Text("Mikrofon (bei schlechter Erkennung durchprobieren)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Standard", 1 to "Sprache", 2 to "Rauschfilter").forEach { (v, label) ->
+                        FilterChip(selected = mic == v, onClick = { mic = v; Settings.setMic(ctx, v) },
                             label = { Text(label) })
                     }
                 }
