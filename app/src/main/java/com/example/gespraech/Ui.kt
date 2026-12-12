@@ -16,6 +16,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -461,10 +462,11 @@ fun DetailScreen(id: String, onBack: () -> Unit) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { togglePlay() }) { Text(if (playing) "❚❚" else "▶") }
-                        OutlinedButton(onClick = { seek(posMs - 10_000) }) { Text("−10 s") }
-                        OutlinedButton(onClick = { seek(posMs + 10_000) }) { Text("+10 s") }
-                        OutlinedButton(onClick = { cycleSpeed() }) {
-                            Text((if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×")
+                        OutlinedButton(onClick = { seek(posMs - 10_000) }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("−10 s", maxLines = 1, softWrap = false) }
+                        OutlinedButton(onClick = { seek(posMs + 10_000) }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("+10 s", maxLines = 1, softWrap = false) }
+                        OutlinedButton(onClick = { cycleSpeed() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Text((if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×",
+                                maxLines = 1, softWrap = false)
                         }
                     }
                     if (rec.segments.isNotEmpty()) {
